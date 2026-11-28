@@ -24,6 +24,8 @@ import type { AiToolScanResult } from '../../types/aiToolCleanup';
 import { formatSize } from '../../utils/format';
 import { useToast } from '../Toast';
 import { useAiModuleBridge } from '../ai/useAiModuleBridge';
+import { AiAskButton } from '../ai/AiAskButton';
+import { buildItemQuestion } from '../ai/aiQuestions';
 import type { ModuleRenderProps } from './moduleProps';
 
 export function AiToolCleanupModule({ isPageActive = true }: ModuleRenderProps) {
@@ -466,6 +468,15 @@ export function AiToolCleanupModule({ isPageActive = true }: ModuleRenderProps) 
                           >
                             <FolderOpen className="h-4 w-4" />
                           </button>
+                          {/* 快捷提问：问 AI 这个缓存目录是什么、能不能删。
+                              行本身的点击是勾选/取消勾选，这里必须阻断冒泡，
+                              否则点一下问 AI 会顺手把目录勾上 */}
+                          <span
+                            className="shrink-0"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <AiAskButton question={buildItemQuestion(entry.path, 'folder')} />
+                          </span>
                           {/* 明细走弹窗：目录下可能有上万个文件，不能就地展开 */}
                           <button
                             type="button"

@@ -2,6 +2,10 @@
 
 简体中文版本。查看 [English](CHANGELOG.md)。
 
+## Unreleased
+
+- AI 工具清理现在能扫到 ZCode、AutoClaw、Qoder 等更多 AI 命令行工具的缓存和日志，以及 Codex 升级后遗留的旧运行时。
+- AI 工具清理的每个缓存目录都可以一键问 AI 助手。
 
 ## v2.19.1
 

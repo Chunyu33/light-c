@@ -2,6 +2,11 @@
 
 English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 
+## Unreleased
+
+- AI tool cleanup now scans caches and logs from more agent CLIs such as ZCode, AutoClaw and Qoder, plus old Codex runtimes left behind by updates.
+- Each cache directory in AI tool cleanup gets a one-click ask-the-assistant button.
+
 ## v2.19.1
 
 - Fixes old-style QQ accounts being missed when their data sits next to new-style QQ data.
