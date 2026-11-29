@@ -4,10 +4,10 @@ English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 
 ## Unreleased
 
-- AI tool cleanup now scans caches and logs from more agent CLIs such as ZCode, AutoClaw and Qoder, plus old Codex runtimes left behind by updates.
-- Each cache directory in AI tool cleanup gets a one-click ask-the-assistant button.
+- AI tool cleanup now scans caches and logs from more agent CLIs such as ZCode, AutoClaw and Qoder (including old Codex runtimes left behind by updates), and every cache directory gets a one-click ask-the-assistant button.
 - Shell icon management: permanently removed entries now stay in the list for restore or unlock; system-node detection is stricter, and missing administrator rights are flagged up front.
 - System slimming: the virtual-memory button now shows localized text on English/Japanese UI, hibernation is detected correctly when Windows is not on C:, deep cleanup is gated behind a component-store analysis while an ongoing cleanup no longer spins forever, and leftovers that plain cleanup keeps for update rollback are now explained in the status text.
+- AI model space: small tail shards of GGUF-style sharded models are no longer missed; custom directories are no longer misattributed to ComfyUI just because of a checkpoints folder; ordinary .plan documents no longer count as model assets.
 
 ## v2.19.1
 

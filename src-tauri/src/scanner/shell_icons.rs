@@ -771,7 +771,10 @@ pub fn unlock_shell_icon(target: &ShellIconTarget) -> Result<ShellIconOperationR
             remove_lightc_lock_acl(&key)?;
         }
     }
-    let message = if backup.is_some() {
+    // 父级锁未动过（既无快照也无 LightC 锁）时提示用户：可能早已解锁，无需重复操作。
+    let message = if !namespace_unlocked {
+        "未发现 LightC 防复活锁，无需解锁；节点内容未恢复".to_string()
+    } else if backup.is_some() {
         "防复活权限已解除，当前节点内容未恢复".to_string()
     } else {
         // 此时只能按 LightC 标记摘除自家拒绝项，无法还原完整原始 ACL。
