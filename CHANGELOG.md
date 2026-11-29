@@ -6,6 +6,7 @@ English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 
 - AI tool cleanup now scans caches and logs from more agent CLIs such as ZCode, AutoClaw and Qoder, plus old Codex runtimes left behind by updates.
 - Each cache directory in AI tool cleanup gets a one-click ask-the-assistant button.
+- Shell icon management: permanently removed entries now stay in the list for restore or unlock; system-node detection is stricter, and missing administrator rights are flagged up front.
 
 ## v2.19.1
 

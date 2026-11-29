@@ -23,6 +23,7 @@ import { ModuleScanProgress } from '../ModuleScanProgress';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { EmptyState } from '../EmptyState';
 import { useToast } from '../Toast';
+import { AdminRequiredHint, useAdminPrivilege } from '../AdminRequiredHint';
 import {
   openShellIconBackupDir,
   openShellIconLog,
@@ -31,13 +32,14 @@ import {
   restoreShellIcon,
   restartExplorer,
   scanShellIcons,
+  unlockShellIcon,
   type ShellIconInfo,
   type ShellIconTarget,
 } from '../../api/commands';
 import { useModuleDashboard } from '../../contexts/DashboardContext';
 import type { ModuleRenderProps } from './moduleProps';
 
-type PendingAction = { target: ShellIconTarget; mode: 'remove' | 'lock' | 'restore' };
+type PendingAction = { target: ShellIconTarget; mode: 'remove' | 'lock' | 'restore' | 'unlock' };
 
 function getRiskStyle(entry: ShellIconInfo, translate: (key: string) => string): { label: string; className: string } {
   if (entry.isSystemProtected || entry.riskLevel === 'protected') {
@@ -73,7 +75,9 @@ function ShellIconRow({
   const risk = getRiskStyle(entry, moduleT);
   const protectedEntry = entry.isSystemProtected || entry.riskLevel === 'unknown';
   const isNavigationEntry = entry.entryKind === 'navigationPane';
-  const isRemovedEntry = isNavigationEntry && entry.isLocked;
+  // 锁定态两种来源：旧版锁定保留的空节点，以及新版彻底删除后从备份找回的节点。
+  // 两者都不能再删除/锁定，只能恢复或解锁；导航窗格不支持防复活锁，只有恢复。
+  const isRemovedEntry = entry.isLocked;
 
   return (
     <div className="glass-block rounded-xl border border-[var(--border-color)] bg-[var(--bg-main)] p-4">
@@ -103,7 +107,15 @@ function ShellIconRow({
               </button>}
             </>
           )}
-          {isRemovedEntry && <button type="button" disabled={busy} onClick={() => onAction({ target: targetOf(entry), mode: 'restore' })} className="inline-flex items-center gap-1 rounded-lg bg-[var(--brand-green)] px-2 py-1 text-xs text-white hover:opacity-90 disabled:opacity-50"><RefreshCw className="h-3.5 w-3.5" />{moduleT('shellIcons.restore')}</button>}
+          {isRemovedEntry && !isNavigationEntry && (
+            <>
+              <button type="button" disabled={busy} onClick={() => onAction({ target: targetOf(entry), mode: 'restore' })} className="inline-flex items-center gap-1 rounded-lg bg-[var(--brand-green)] px-2 py-1 text-xs text-white hover:opacity-90 disabled:opacity-50"><RefreshCw className="h-3.5 w-3.5" />{moduleT('shellIcons.restore')}</button>
+              <button type="button" disabled={busy} onClick={() => onAction({ target: targetOf(entry), mode: 'unlock' })} className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] px-2 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50" title={moduleT('shellIcons.unlockTitle')}>
+                <Lock className="h-3.5 w-3.5" />{moduleT('shellIcons.unlock')}
+              </button>
+            </>
+          )}
+          {isRemovedEntry && isNavigationEntry && <button type="button" disabled={busy} onClick={() => onAction({ target: targetOf(entry), mode: 'restore' })} className="inline-flex items-center gap-1 rounded-lg bg-[var(--brand-green)] px-2 py-1 text-xs text-white hover:opacity-90 disabled:opacity-50"><RefreshCw className="h-3.5 w-3.5" />{moduleT('shellIcons.restore')}</button>}
         </div>
       </div>
       <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border-muted)] pt-2">
@@ -152,6 +164,7 @@ export function ShellIconModule({ isPageActive = true }: ModuleRenderProps) {
   const { t } = useTranslation('common');
   const { t: moduleT } = useTranslation('modules');
   const { moduleState, updateModuleState, oneClickScanTrigger } = useModuleDashboard('shellIcons');
+  const isAdmin = useAdminPrivilege();
   const { showToast } = useToast();
   const [entries, setEntries] = useState<ShellIconInfo[] | null>(null);
   // 接入 AI 助手（只读）：只给摘要，不提供操作动作。
@@ -239,7 +252,9 @@ export function ShellIconModule({ isPageActive = true }: ModuleRenderProps) {
         ? await removeShellIcon(action.target, 1)
         : action.mode === 'lock'
           ? await removeShellIcon(action.target, 2)
-          : await restoreShellIcon(action.target);
+          : action.mode === 'unlock'
+            ? await unlockShellIcon(action.target)
+            : await restoreShellIcon(action.target);
       showToast({ type: 'success', title: moduleT('shellIcons.actionCompleted'), description: result.message });
       await scan();
     } catch (error) {
@@ -270,6 +285,8 @@ export function ShellIconModule({ isPageActive = true }: ModuleRenderProps) {
         titleExtra={<span className="rounded-full bg-orange-500/10 px-2 py-1 text-[0.71rem] font-medium text-orange-600 dark:text-orange-400">{moduleT('shellIcons.caution')}</span>}
       >
         <div className="space-y-4 p-5">
+        {/* HKLM 下的节点与父级锁定都需要管理员权限；标准用户下应提前告知，而不是逐项报错 */}
+        {isAdmin === false && <AdminRequiredHint description={moduleT('shellIcons.adminHint')} />}
         {!entries && moduleState.status === 'idle' && <EmptyState icon={HardDriveDownload} title={t('notScannedShellIcons')} description={t('shellScanDescription')} />}
           {moduleState.status === 'scanning' && !entries && (
             <ModuleScanProgress
@@ -307,10 +324,10 @@ export function ShellIconModule({ isPageActive = true }: ModuleRenderProps) {
         isOpen={pendingAction !== null}
         onCancel={() => setPendingAction(null)}
         onConfirm={() => { if (pendingAction) void executeAction(pendingAction); }}
-        title={pendingAction?.mode === 'lock' ? moduleT('shellIcons.confirmLock') : pendingAction?.mode === 'restore' ? moduleT('shellIcons.confirmRestore') : moduleT('shellIcons.confirmRemove')}
-        description={pendingAction?.mode === 'lock' ? moduleT('shellIcons.confirmLockDesc') : pendingAction?.mode === 'restore' ? moduleT('shellIcons.confirmRestoreDesc') : pendingAction?.target.entryKind === 'navigationPane' ? moduleT('shellIcons.confirmNavigationRemoveDesc') : moduleT('shellIcons.confirmRemoveDesc')}
+        title={pendingAction?.mode === 'lock' ? moduleT('shellIcons.confirmLock') : pendingAction?.mode === 'restore' ? moduleT('shellIcons.confirmRestore') : pendingAction?.mode === 'unlock' ? moduleT('shellIcons.confirmUnlock') : moduleT('shellIcons.confirmRemove')}
+        description={pendingAction?.mode === 'lock' ? moduleT('shellIcons.confirmLockDesc') : pendingAction?.mode === 'restore' ? moduleT('shellIcons.confirmRestoreDesc') : pendingAction?.mode === 'unlock' ? moduleT('shellIcons.confirmUnlockDesc') : pendingAction?.target.entryKind === 'navigationPane' ? moduleT('shellIcons.confirmNavigationRemoveDesc') : moduleT('shellIcons.confirmRemoveDesc')}
         warning={t('shellDeleteWarning')}
-        confirmText={pendingAction?.mode === 'lock' ? moduleT('shellIcons.lock') : pendingAction?.mode === 'restore' ? moduleT('shellIcons.restore') : moduleT('shellIcons.remove')}
+        confirmText={pendingAction?.mode === 'lock' ? moduleT('shellIcons.lock') : pendingAction?.mode === 'restore' ? moduleT('shellIcons.restore') : pendingAction?.mode === 'unlock' ? moduleT('shellIcons.unlock') : moduleT('shellIcons.remove')}
         isDanger
       />
     </>
