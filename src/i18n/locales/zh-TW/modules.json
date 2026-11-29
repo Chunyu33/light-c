@@ -200,7 +200,8 @@
     "result": "清理結果",
     "backup": "備份位置"
   },
-  "systemSlim": { "actions": { "noCleanup": "無需清理", "startCleanup": "開始清理", "deepCleanup": "深度清理", "runCleanup": "執行清理", "rescan": "重新檢測", "openSettings": "開啟設定" },
+  "systemSlim": { "actions": { "noCleanup": "無需清理", "startCleanup": "開始清理", "deepCleanup": "深度清理", "runCleanup": "執行清理", "rescan": "重新檢測", "openSettings": "開啟設定", "analyzing": "分析中…" },
+    "betaTag": "（Beta）",
     "done": "操作已完成，請重新檢測重新整理當前狀態",
     "adminRequired": "此操作需要管理員許可權",
     "checking": "正在檢測系統狀態",

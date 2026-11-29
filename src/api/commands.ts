@@ -273,20 +273,20 @@ export interface SlimItemStatus {
   name: string;
   description: string;
   warning: string;
-  status_text: string;
+  statusText: string;
   enabled: boolean;
   size: number;
   actionable: boolean;
-  action_text: string;
+  actionText: string;
   /** 该项仍在后台分析（目前只有 WinSxS 两项会为 true），分析结束后由事件补推 */
   analyzing: boolean;
 }
 
 /** 绯荤粺鐦﹁韩鐘舵€佹眹鎬?*/
 export interface SystemSlimStatus {
-  is_admin: boolean;
+  isAdmin: boolean;
   items: SlimItemStatus[];
-  total_reclaimable: number;
+  totalReclaimable: number;
 }
 
 /**
@@ -317,7 +317,7 @@ export async function getSystemSlimStatus(forceRefresh = false): Promise<SystemS
  */
 export interface SlimOperationProgress {
   /** 操作项 id（hibernation / winsxs / winsxs_resetbase）。 */
-  item_id: string;
+  itemId: string;
   /** 阶段：preparing / running / waiting / done / error。 */
   phase: string;
   /** 面向用户的阶段说明。 */
@@ -327,7 +327,7 @@ export interface SlimOperationProgress {
   /** running / done / error。 */
   status: 'running' | 'done' | 'error';
   /** 已用时间（毫秒）。 */
-  elapsed_ms: number;
+  elapsedMs: number;
 }
 
 /**
