@@ -10,6 +10,7 @@ English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 - AI model space: small tail shards of GGUF-style sharded models are no longer missed; custom directories are no longer misattributed to ComfyUI just because of a checkpoints folder; ordinary .plan documents no longer count as model assets.
 - Update failures no longer show a raw technical error: they now explain that GitHub is often DNS-polluted in mainland China and add a one-click link to download the latest installer from the author's cloud drive.
 - Registry redundancy cleanup is now more thorough: multiple stale entries pointing to the same program are backed up and removed together, permission-limited failures clearly ask for administrator rights, and large scan results are no longer silently truncated.
+- Disk change analysis is more reliable: summary counts now cover all changed entries even when the list is truncated, snapshots are written atomically, and a corrupted old snapshot no longer blocks later scans.
 
 ## v2.19.1
 

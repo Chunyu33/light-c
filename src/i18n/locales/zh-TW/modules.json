@@ -385,6 +385,7 @@
     "elapsed": "總耗時 {{time}}",
     "engine": "引擎：{{name}}",
     "sizeSource": "大小來源：MFT {{mft}} 個，metadata 回退 {{fallback}} 個",
+    "truncatedHint": "變化條目較多，僅顯示變化最大的前 {{count}} 條；上方計數與增減合計仍基於全部變化條目統計。",
     "mftStats": "MFT 分段 {{fragments}} · 讀取 {{io}}s、解析 {{parse}}s（同時進行）",
     "details": "變化明細",
     "previousSize": "上次大小",

@@ -1494,6 +1494,12 @@ export interface DiskGrowthReport {
   new_count: number;
   /** 减少目录数量 */
   decreased_count: number;
+  /** 全量口径的增加绝对值合计：条目列表被截断展示后仍与 total_growth 同一口径 */
+  total_increased: number;
+  /** 全量口径的减少绝对值合计 */
+  total_decreased: number;
+  /** 变化条目超过展示上限被截断时为 true，界面据此提示结果不完整 */
+  truncated: boolean;
   /** 两次快照的时间跨度 */
   time_span: string;
   /** 用户可读的变化摘要 */

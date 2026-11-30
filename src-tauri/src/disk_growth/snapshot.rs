@@ -92,17 +92,32 @@ impl DiskSnapshotManager {
     }
 
     pub fn save_snapshot(&self, snapshot: &DiskSnapshot) -> Result<PathBuf, String> {
-        let filename = format!(
+        let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S%9f");
+        // 文件名带纳秒：%9f 固定 9 位小数秒，同秒内字典序仍等于时间序；
+        // 旧版（秒级）文件名混排时跨秒比较不受影响。
+        let path = self.snapshot_dir.join(format!(
             "{}{}{}",
-            self.snapshot_prefix,
-            chrono::Local::now().format("%Y%m%d_%H%M%S"),
-            SNAPSHOT_SUFFIX
-        );
-        let path = self.snapshot_dir.join(filename);
-        let json =
-            serde_json::to_string(snapshot).map_err(|e| format!("序列化全盘快照失败: {}", e))?;
-
-        fs::write(&path, json).map_err(|e| format!("写入全盘快照失败: {}", e))?;
+            self.snapshot_prefix, timestamp, SNAPSHOT_SUFFIX
+        ));
+        // 先写临时文件再原子 rename：断电/磁盘满不会留下半截 JSON ——
+        // 坏快照会让下一次扫描的 load_latest_snapshot 解析失败整体报错（review 发现的故障路径）。
+        // 临时文件后缀是 .tmp，不会被 list_snapshots 当作有效快照。
+        let temp_path = self.snapshot_dir.join(format!(
+            "{}{}.tmp",
+            self.snapshot_prefix, timestamp
+        ));
+        let file = File::create(&temp_path)
+            .map_err(|e| format!("创建全盘快照临时文件失败: {}", e))?;
+        // to_writer 直写文件，避免先在内存里生成几十 MB 的完整字符串再落盘
+        serde_json::to_writer(BufWriter::new(&file), snapshot)
+            .map_err(|e| format!("序列化全盘快照失败: {}", e))?;
+        file.sync_all()
+            .map_err(|e| format!("刷新全盘快照失败: {}", e))?;
+        drop(file);
+        fs::rename(&temp_path, &path).map_err(|e| {
+            let _ = fs::remove_file(&temp_path);
+            format!("提交全盘快照失败: {}", e)
+        })?;
         Ok(path)
     }
 
@@ -127,10 +142,18 @@ impl DiskSnapshotManager {
 
     pub fn load_latest_snapshot(&self) -> Result<Option<DiskSnapshot>, String> {
         let snapshots = self.list_snapshots()?;
-        let Some(path) = snapshots.first() else {
-            return Ok(None);
-        };
-        self.load_snapshot(path)
+        // 从新到旧找到第一个能正常解析的快照：坏快照（断电留下的半截文件）
+        // 只跳过并记日志，不再让一次损坏卡死后续所有扫描。
+        for path in &snapshots {
+            match self.load_snapshot(path) {
+                Ok(Some(snapshot)) => return Ok(Some(snapshot)),
+                Ok(None) => continue,
+                Err(error) => {
+                    log::warn!("跳过无法解析的全盘快照 {}: {}", path.display(), error);
+                }
+            }
+        }
+        Ok(None)
     }
 
     pub fn load_latest_two_snapshots(
@@ -145,17 +168,26 @@ impl DiskSnapshotManager {
         &self,
     ) -> Result<Option<(DiskSnapshotHandle, DiskSnapshotHandle)>, String> {
         let snapshots = self.list_snapshots()?;
-        if snapshots.len() < 2 {
-            return Ok(None);
+        // 与 load_latest_snapshot 同一容错策略：坏快照跳过，
+        // 取“最近的两个可解析快照”做对比，中间夹着的坏文件不影响可用性。
+        let mut handles = Vec::with_capacity(2);
+        for path in &snapshots {
+            match self.load_snapshot_handle(path) {
+                Ok(Some(handle)) => {
+                    handles.push(handle);
+                    if handles.len() == 2 {
+                        let current = handles.pop().unwrap();
+                        let previous = handles.pop().unwrap();
+                        return Ok(Some((previous, current)));
+                    }
+                }
+                Ok(None) => continue,
+                Err(error) => {
+                    log::warn!("跳过无法解析的全盘快照 {}: {}", path.display(), error);
+                }
+            }
         }
-
-        let Some(current) = self.load_snapshot_handle(&snapshots[0])? else {
-            return Ok(None);
-        };
-        let Some(previous) = self.load_snapshot_handle(&snapshots[1])? else {
-            return Ok(None);
-        };
-        Ok(Some((previous, current)))
+        Ok(None)
     }
 
     fn list_snapshots(&self) -> Result<Vec<PathBuf>, String> {
@@ -182,9 +214,11 @@ impl DiskSnapshotManager {
             return Ok(None);
         }
 
-        let content = fs::read_to_string(path)
+        let file = File::open(path)
             .map_err(|e| format!("读取全盘快照失败 {}: {}", path.display(), e))?;
-        let snapshot = serde_json::from_str::<DiskSnapshot>(&content)
+        // from_reader 流式解析：旧版快照可能包含数百 MB 的文件级明细，
+        // 先整份读进 String 再解析会翻倍内存峰值。
+        let snapshot = serde_json::from_reader(BufReader::new(file))
             .map_err(|e| format!("解析全盘快照失败 {}: {}", path.display(), e))?;
         Ok(Some(snapshot))
     }
@@ -277,6 +311,21 @@ impl DiskSnapshotManager {
             if let Err(error) = fs::remove_dir_all(self.file_shard_dir(path)) {
                 if error.kind() != std::io::ErrorKind::NotFound {
                     log::warn!("删除旧全盘文件分片失败 {}: {}", path.display(), error);
+                }
+            }
+        }
+
+        // 清理进程中断留下的临时文件（原子写引入）：
+        // 正常流程里 rename 已把它们改成正式快照，只剩异常退出时的残留。
+        if let Ok(entries) = fs::read_dir(&self.snapshot_dir) {
+            for entry in entries.flatten() {
+                // 先把 file_name() 返回的 OsString 绑定下来，避免临时值被语句末丢弃
+                let file_name = entry.file_name();
+                let Some(name) = file_name.to_str() else {
+                    continue;
+                };
+                if name.starts_with(&self.snapshot_prefix) && name.ends_with(".tmp") {
+                    let _ = fs::remove_file(entry.path());
                 }
             }
         }
@@ -474,21 +523,29 @@ impl SubtreeDiffCollector {
         };
 
         if self.entries.len() < self.max_entries {
-            self.entries.push(entry);
-            self.entries.sort_by(compare_diff_entry);
+            self.insert_sorted(entry);
             return;
         }
 
         // 递归兜底可能命中极大目录，只保留前端当前分页真正需要的 Top N，避免全量变化明细常驻内存。
+        // 之前满了之后每次插入都全量 sort：百万文件子树里就是百万次 × 千元素排序。
         let Some(last) = self.entries.last() else {
             return;
         };
         let last_diff_abs = (last.new_size as i64 - last.old_size as i64).unsigned_abs();
         if diff_abs > last_diff_abs || (diff_abs == last_diff_abs && entry.path < last.path) {
             self.entries.pop();
-            self.entries.push(entry);
-            self.entries.sort_by(compare_diff_entry);
+            self.insert_sorted(entry);
         }
+    }
+
+    /// 往已排序的 entries 里二分找插入点，保持按 |diff| 降序、同值按路径升序。
+    /// 每次插入最多移动一次数组，不再付 O(N log N) 的整段重排。
+    fn insert_sorted(&mut self, entry: FileSnapshotDiffEntry) {
+        let position = self.entries.partition_point(|existing| {
+            compare_diff_entry(existing, &entry) == std::cmp::Ordering::Less
+        });
+        self.entries.insert(position, entry);
     }
 
     fn finish(self) -> (Vec<FileSnapshotDiffEntry>, usize) {
@@ -593,6 +650,78 @@ fn shard_bucket(parent_path: &str) -> u64 {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     hash % FILE_SHARD_BUCKETS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 二分插入版的 Top-N 必须和“全收集+排序+截断”的参考实现完全一致：
+    /// 这是把满员后的整段重排换成二分插入的等价性依据。
+    #[test]
+    fn subtree_collector_matches_reference_top_n() {
+        // xorshift 伪随机：可复现，覆盖大小写平盘、新增、删除、同值等多种输入形态
+        let mut rng_state = 12345u64;
+        let mut next = move || {
+            rng_state ^= rng_state << 13;
+            rng_state ^= rng_state >> 7;
+            rng_state ^= rng_state << 17;
+            rng_state
+        };
+
+        const MAX: usize = 37;
+        let mut collector = SubtreeDiffCollector::new(MAX);
+        let mut reference: Vec<FileSnapshotDiffEntry> = Vec::new();
+        let mut expected_changed = 0usize;
+
+        for _ in 0..2_000u64 {
+            let old_size = next() % 1_000_000;
+            let new_size = if next() % 3 == 0 { old_size } else { next() % 1_000_000 };
+            let path = format!("c:/data/dir{:04}/file.bin", next() % 500);
+            let modified = (next() % 1_000_000) as i64;
+            collector.push(path.clone(), old_size, new_size, modified);
+            if old_size != new_size {
+                expected_changed += 1;
+                reference.push(FileSnapshotDiffEntry {
+                    path,
+                    old_size,
+                    new_size,
+                    modified,
+                });
+            }
+        }
+
+        reference.sort_by(compare_diff_entry);
+        reference.truncate(MAX);
+
+        let (entries, total_changed) = collector.finish();
+        assert_eq!(total_changed, expected_changed, "变化文件总数不能漏计");
+        assert_eq!(entries.len(), MAX.min(expected_changed));
+        // 两个独立 map 而不是复用同一闭包：闭包参数借用两个不同变量会让生命周期冲突
+        let collector_tuples: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.old_size, entry.new_size, entry.modified))
+            .collect();
+        let reference_tuples: Vec<_> = reference
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.old_size, entry.new_size, entry.modified))
+            .collect();
+        assert_eq!(collector_tuples, reference_tuples);
+    }
+
+    /// max_entries=1 的边界：任何一条都比已保留的差时直接丢弃，数组长度不越界。
+    #[test]
+    fn subtree_collector_handles_single_slot() {
+        let mut collector = SubtreeDiffCollector::new(1);
+        collector.push("c:/a.bin".to_string(), 0, 900, 1);
+        collector.push("c:/b.bin".to_string(), 0, 1_000, 2);
+        collector.push("c:/c.bin".to_string(), 0, 500, 3);
+
+        let (entries, total_changed) = collector.finish();
+        assert_eq!(total_changed, 3);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "c:/b.bin", "只应保留变化最大的那条");
+    }
 }
 
 fn snapshot_prefix_for_drive(drive_letter: &str) -> Result<String, String> {
