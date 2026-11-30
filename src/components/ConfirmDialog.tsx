@@ -26,6 +26,8 @@ interface ConfirmDialogProps {
   onCancel: () => void;
   /** 是否为危险操作 */
   isDanger?: boolean;
+  /** 确认进行中：禁用确认按钮防止双击并发重复提交（如删除任务） */
+  isConfirming?: boolean;
 }
 
 export const ConfirmDialog = memo(function ConfirmDialog({
@@ -38,6 +40,7 @@ export const ConfirmDialog = memo(function ConfirmDialog({
   onConfirm,
   onCancel,
   isDanger = false,
+  isConfirming = false,
 }: ConfirmDialogProps) {
   const { t } = useTranslation('common');
   // 仅对未指定的按钮使用全局翻译，业务模块仍可提供更具体的操作文案。
@@ -124,10 +127,13 @@ export const ConfirmDialog = memo(function ConfirmDialog({
           </button>
           <button
             onClick={onConfirm}
+            disabled={isConfirming}
             className={`px-[1.14em] py-[0.57em] rounded-lg text-[1em] font-medium text-white transition-all ${
-              isDanger
-                ? 'bg-gradient-to-r from-rose-500 to-red-500 hover:from-rose-600 hover:to-red-600 shadow-lg shadow-rose-500/25'
-                : 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 shadow-lg shadow-emerald-500/25'
+              isConfirming
+                ? 'opacity-60 cursor-not-allowed'
+                : isDanger
+                  ? 'bg-gradient-to-r from-rose-500 to-red-500 hover:from-rose-600 hover:to-red-600 shadow-lg shadow-rose-500/25'
+                  : 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 shadow-lg shadow-emerald-500/25'
             }`}
           >
             {resolvedConfirmText}

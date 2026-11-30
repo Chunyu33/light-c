@@ -84,6 +84,8 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
   const [deleteErrors, setDeleteErrors] = useState<string[]>([]);
   const [showErrorDetails, setShowErrorDetails] = useState(false);
   const [backupPath, setBackupPath] = useState<string | null>(null);
+  // 权限不足（HKLM 级残留需管理员）的条目数：> 0 时展示专门的提示条
+  const [permissionDeniedCount, setPermissionDeniedCount] = useState(0);
 
   const selectedCount = selectedEntries.size;
 
@@ -95,13 +97,15 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
     setDeleteErrors([]);
     setShowErrorDetails(false);
     setBackupPath(null);
+    setPermissionDeniedCount(0);
 
     try {
       const result = await scanRegistryRedundancy();
       setScanResult(result);
 
-      // 所有条目都已通过铁证条件，默认全选
-      setSelectedEntries(new Set(result.entries.map(e => `${e.path}|${e.name}`)));
+      // 所有条目都已通过铁证条件，默认全选。
+      // Set 直接用 entry.path 做标识：path 本身唯一且不含 "|"，避免拼拆 key 错位。
+      setSelectedEntries(new Set(result.entries.map(e => e.path)));
 
       updateModuleState('registry', {
         status: 'done',
@@ -132,16 +136,21 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
 
     try {
       const entriesToDelete = scanResult.entries.filter(
-        e => selectedEntries.has(`${e.path}|${e.name}`)
+        e => selectedEntries.has(e.path)
       );
 
       const result = await deleteRegistryEntries(entriesToDelete);
       setBackupPath(result.backup_path);
+      setPermissionDeniedCount(result.permission_denied_count);
 
-      // 清理日志
+      // 清理日志。
+      // errors[] 与 failed_entries[] 一一对应（后端只收集失败条目），
+      // 必须按 failed_entries 中的下标取错误，不能用条目自身下标直接对齐 ——
+      // 之前用 entriesToDelete[index] 对齐，成功条目会记上别人的错误信息。
       const failedSet = new Set(result.failed_entries);
-      const logEntries: CleanupLogEntryInput[] = entriesToDelete.map((entry, index) => {
-        const errorMsg = index < result.errors.length ? result.errors[index] : undefined;
+      const logEntries: CleanupLogEntryInput[] = entriesToDelete.map((entry) => {
+        const failIdx = result.failed_entries.indexOf(entry.path);
+        const errorMsg = failIdx >= 0 ? result.errors[failIdx] : undefined;
         return {
           category: '注册表冗余',
           path: `${entry.path}\\${entry.name}`,
@@ -155,12 +164,12 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
       });
 
       if (result.errors.length > 0) {
-        setDeleteError(`${result.errors.length} ${t('files')} ${t('errorState')}`);
+        setDeleteError(moduleT('registry.errorSummary', { count: result.errors.length }));
         setDeleteErrors(result.errors);
       }
 
       const remainingEntries = scanResult.entries.filter(
-        e => !selectedEntries.has(`${e.path}|${e.name}`) || failedSet.has(e.path)
+        e => !selectedEntries.has(e.path) || failedSet.has(e.path)
       );
 
       setScanResult({
@@ -169,13 +178,8 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
         total_count: remainingEntries.length,
       });
 
-      const newSelected = new Set(
-        Array.from(selectedEntries).filter(key => {
-          const path = key.split('|').slice(0, -1).join('|');
-          return failedSet.has(path);
-        })
-      );
-      setSelectedEntries(newSelected);
+      // 只有删除失败的条目保持选中，等用户下次重试
+      setSelectedEntries(new Set(result.failed_entries));
 
       updateModuleState('registry', { fileCount: remainingEntries.length });
       triggerHealthRefresh();
@@ -187,14 +191,13 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
       setIsDeleting(false);
       setShowDeleteConfirm(false);
     }
-  }, [selectedEntries, scanResult, updateModuleState, triggerHealthRefresh]);
+  }, [selectedEntries, scanResult, updateModuleState, triggerHealthRefresh, moduleT]);
 
   const toggleSelect = useCallback((entry: RegistryEntry) => {
-    const key = `${entry.path}|${entry.name}`;
     setSelectedEntries(prev => {
       const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+      if (next.has(entry.path)) next.delete(entry.path);
+      else next.add(entry.path);
       return next;
     });
   }, []);
@@ -204,7 +207,7 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
     if (selectedEntries.size === scanResult.entries.length) {
       setSelectedEntries(new Set());
     } else {
-      setSelectedEntries(new Set(scanResult.entries.map(e => `${e.path}|${e.name}`)));
+      setSelectedEntries(new Set(scanResult.entries.map(e => e.path)));
     }
   }, [scanResult, selectedEntries]);
 
@@ -234,6 +237,15 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
               title={t('notScannedRegistry')}
               description={moduleT('registry.idleDesc')}
             />
+          </div>
+        )}
+
+        {/* 扫描结果被截断的提示：全量扫描已完成，仅展示部分条目 */}
+        {scanResult?.truncated && (
+          <div className="mx-5 mt-5 p-3 bg-amber-500/10 rounded-xl border border-amber-500/20">
+            <span className="text-sm text-amber-500">
+              {moduleT('registry.truncatedHint', { count: scanResult.entries.length })}
+            </span>
           </div>
         )}
 
@@ -329,6 +341,12 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
                     </button>
                   )}
                 </div>
+                {/* 权限不足是常见且用户自己能解决的失败原因，单独给出明确指引 */}
+                {permissionDeniedCount > 0 && (
+                  <p className="mt-2 text-xs text-amber-500">
+                    {moduleT('registry.adminRequiredHint', { count: permissionDeniedCount })}
+                  </p>
+                )}
                 {showErrorDetails && deleteErrors.length > 0 && (
                   <div className="mt-2 pt-2 border-t border-red-500/20 space-y-1 max-h-32 overflow-auto">
                     {deleteErrors.map((err, idx) => (
@@ -342,12 +360,11 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
             {/* 条目列表 */}
             <div className="space-y-2">
               {scanResult.entries.map((entry) => {
-                const key = `${entry.path}|${entry.name}`;
-                const isSelected = selectedEntries.has(key);
+                const isSelected = selectedEntries.has(entry.path);
 
                 return (
                   <div
-                    key={key}
+                    key={entry.path}
                     className={`p-4 rounded-xl transition-colors ${
                       isSelected
                         ? 'bg-emerald-500/5 cursor-pointer'
@@ -414,6 +431,7 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
         confirmText={t('delete')}
         cancelText={t('cancel')}
         isDanger={true}
+        isConfirming={isDeleting}
       />
     </>
   );

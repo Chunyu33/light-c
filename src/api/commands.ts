@@ -708,6 +708,8 @@ export interface RegistryScanResult {
   entries: RegistryEntry[];
   total_count: number;
   scan_duration_ms: number;
+  /** 条目超过展示上限时为 true：全量已扫描，仅展示截断后的列表 */
+  truncated: boolean;
 }
 
 /** 鍗曚釜娉ㄥ唽琛ㄦ潯鐩?*/
@@ -720,6 +722,8 @@ export interface RegistryEntry {
   associated_path: string;
   /** 闂鎻忚堪 */
   issue: string;
+  /** 同一关联 exe 注册的其他应用键路径，删除与备份时一并处理 */
+  related_paths: string[];
 }
 
 /** 娉ㄥ唽琛ㄥ垹闄ょ粨鏋?*/
@@ -728,6 +732,8 @@ export interface RegistryDeleteResult {
   deleted_count: number;
   failed_entries: string[];
   errors: string[];
+  /** 因权限不足（HKLM 级残留，需管理员）而失败的条目数 */
+  permission_denied_count: number;
 }
 
 /**

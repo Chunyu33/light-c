@@ -198,7 +198,10 @@
     "noResult": "沒有發現登錄檔冗餘",
     "confirmDesc": "確定要刪除選中的 {{count}} 個登錄檔條目嗎？",
     "result": "清理結果",
-    "backup": "備份位置"
+    "backup": "備份位置",
+    "errorSummary": "{{count}} 個條目刪除失敗",
+    "adminRequiredHint": "有 {{count}} 個條目位於系統層級登錄檔，需要以系統管理員身份執行 LightC 才能刪除；這些條目不影響系統穩定性，也可以保留不動。",
+    "truncatedHint": "殘留條目較多，僅顯示前 {{count}} 條；清理後重新掃描可繼續發現其餘條目。"
   },
   "systemSlim": { "actions": { "noCleanup": "無需清理", "startCleanup": "開始清理", "deepCleanup": "深度清理", "runCleanup": "執行清理", "rescan": "重新檢測", "openSettings": "開啟設定", "analyzing": "分析中…" },
     "betaTag": "（Beta）",
