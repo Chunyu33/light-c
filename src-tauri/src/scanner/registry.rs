@@ -131,7 +131,7 @@ impl RegistryScanner {
                     Ok(cmd) => self
                         .path_resolver
                         .extract_and_resolve(&cmd)
-                        .map(|(path, _)| path.to_string_lossy().to_string()),
+                        .map(|path| path.to_string_lossy().to_string()),
                     Err(_) => None,
                 },
                 Err(_) => None,
