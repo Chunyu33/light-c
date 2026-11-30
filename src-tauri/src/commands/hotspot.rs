@@ -91,17 +91,23 @@ pub async fn scan_hotspot(
 }
 
 fn normalize_hotspot_drive_letter(value: Option<&str>) -> Result<char, String> {
+    // 只接受单个盘符的四种形态：「C」「C:」「C:\」「C:/」。
+    // 以前的宽松匹配（找第一个字母）会把 "/data" 误认成 D 盘、把 "C:\Windows"
+    // 静默当成 C 盘；磁盘变化分析模块已同款收紧，这里保持一致。
+    // 未提供时回落 SystemDrive 环境变量（如 "C:"），再不行默认 C:。
     let raw_value = value
         .map(str::to_string)
         .or_else(|| std::env::var("SystemDrive").ok())
         .unwrap_or_else(|| "C:".to_string());
-    let Some(letter) = raw_value
-        .chars()
-        .find(|character| character.is_ascii_alphabetic())
-    else {
-        return Err("无效的磁盘盘符".to_string());
+    let mut characters = raw_value.trim().chars();
+    let Some(letter) = characters.next().filter(|c| c.is_ascii_alphabetic()) else {
+        return Err(format!("无效的磁盘盘符: {}", raw_value));
     };
-    // 大目录深度扫描只需要盘符，统一转大写可避免 d/D 触发不同扫描根。
+    // 盘符后面只允许没有内容或冒号加可选的分隔符，多一个字符都拒绝
+    if !matches!(characters.as_str(), "" | ":" | ":\\" | ":/") {
+        return Err(format!("无效的磁盘盘符: {}", raw_value));
+    }
+    // 统一大写，避免 d/D 触发不同扫描根
     Ok(letter.to_ascii_uppercase())
 }
 
@@ -147,6 +153,12 @@ pub async fn cleanup_directory_contents(path: String) -> Result<CleanupDirectory
     }
     if !target_path.is_dir() {
         return Err(format!("路径不是目录: {}", path));
+    }
+
+    // 服务端防线：前端按钮的判定（非深度扫描 + 缓存目录 + 非程序/保护目录）不能只信 UI，
+    // IPC 这一层必须用同一套黑名单再拦一遍，防住界面判定被绕过时的误删。
+    if let Some(reason) = crate::scanner::cleanup_denied_reason(&target_path) {
+        return Err(format!("已拒绝清理 {}: {}", path, reason));
     }
 
     let result = tokio::task::spawn_blocking(move || {
@@ -209,4 +221,24 @@ pub async fn cleanup_directory_contents(path: String) -> Result<CleanupDirectory
     );
 
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_hotspot_drive_letter;
+
+    #[test]
+    fn normalize_drive_letter_accepts_only_single_letter_forms() {
+        assert_eq!(normalize_hotspot_drive_letter(Some("C")).unwrap(), 'C');
+        assert_eq!(normalize_hotspot_drive_letter(Some("d:")).unwrap(), 'D');
+        assert_eq!(normalize_hotspot_drive_letter(Some("E:\\")).unwrap(), 'E');
+        assert_eq!(normalize_hotspot_drive_letter(Some("f:/")).unwrap(), 'F');
+        // 未提供时回落 SystemDrive（如 "C:"）
+        assert_eq!(normalize_hotspot_drive_letter(None).unwrap(), 'C');
+        // 宽松匹配曾把 "/data" 误认成 D 盘，现在必须拒绝
+        assert!(normalize_hotspot_drive_letter(Some("/data")).is_err());
+        assert!(normalize_hotspot_drive_letter(Some("C:\\Windows")).is_err());
+        assert!(normalize_hotspot_drive_letter(Some("")).is_err());
+        assert!(normalize_hotspot_drive_letter(Some("AB")).is_err());
+    }
 }

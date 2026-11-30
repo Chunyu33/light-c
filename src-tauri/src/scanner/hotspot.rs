@@ -63,6 +63,10 @@ pub struct HotspotScanResult {
     pub scanned_total_size: u64,
     /// 是否为深度扫描模式
     pub is_full_scan: bool,
+    /// 实际使用的引擎（mft / walkdir）。深度扫描降级时前端据此提示口径差异；
+    /// AppData 模式不区分引擎，留空
+    #[serde(default)]
+    pub backend: String,
 }
 
 /// 扫描进度信息（用于前端实时展示）
@@ -146,6 +150,26 @@ pub fn cancel_hotspot_scan() {
 /// 暴露给 MFT 引擎的取消状态查询，避免 MFT 阶段无视前端停止按钮继续跑完整流程。
 pub(crate) fn is_hotspot_scan_cancelled() -> bool {
     HOTSPOT_SCAN_CANCELLED.load(Ordering::SeqCst)
+}
+
+/// 清理命令的服务端防线：前端按钮已有多重判定，但 IPC 这一层不能裸奔，
+/// 任何路径进来都要用同一套黑名单再拦一遍，防住界面判定被绕过时的误删。
+/// 返回 Some(原因) 表示禁止清空该目录的内容。
+pub(crate) fn cleanup_denied_reason(path: &Path) -> Option<String> {
+    // 盘根（如 C:\）没有末级目录名，一旦放行等于清空整块盘
+    if path.file_name().is_none() {
+        return Some("不能清理磁盘根目录".to_string());
+    }
+    if HotspotScanner::is_protected_directory(path) {
+        return Some("位于系统保护路径下".to_string());
+    }
+    if is_heavy_system_dir(path) {
+        return Some("属于系统巨型目录".to_string());
+    }
+    if HotspotScanner::should_skip_scan(path) {
+        return Some("属于无意义的系统目录".to_string());
+    }
+    None
 }
 
 // ============================================================================
@@ -529,6 +553,8 @@ impl HotspotScanner {
             scan_duration_ms,
             scanned_total_size,
             is_full_scan: false,
+            // AppData 模式不区分引擎，不参与前端的降级口径提示
+            backend: String::new(),
         })
     }
 
@@ -574,6 +600,8 @@ impl HotspotScanner {
         // 尝试 MFT 直读引擎（管理员 + NTFS）
         // ========================================================================
         let backend = engine_selector::detect_backend(self.drive_letter);
+        // 实际使用的引擎：MFT 失败降级后与检测值不同，进度事件和结果字段都以它为准
+        let mut used_backend = backend;
 
         match backend {
             HotspotBackend::Mft => {
@@ -625,6 +653,7 @@ impl HotspotScanner {
                     },
                 );
 
+                used_backend = actual_backend;
                 ancestor_cache = mft_map;
 
                 log::info!(
@@ -649,20 +678,9 @@ impl HotspotScanner {
                     }
                 }
 
-                // 补加一级目录的根条目
-                for dir in &first_level_dirs {
-                    if let Some(root_stats) = ancestor_cache.get(dir) {
-                        if root_stats.total_size >= self.size_threshold {
-                            let dir_depth = calculate_relative_depth(&scan_root, dir);
-                            all_entries.push(Self::build_entry(
-                                dir,
-                                root_stats,
-                                dir_depth as u8,
-                                true,
-                            ));
-                        }
-                    }
-                }
+                // 一级目录条目已包含在上面的 ancestor_cache 遍历里（depth=1 在展示深度内），
+                // 不再重复补加：以前两个循环会往候选堆里塞双份同一条目，
+                // 只是靠结果集的 seen 去重挡住显示，白白多算一遍。
             }
 
             // ========================================================================
@@ -691,17 +709,11 @@ impl HotspotScanner {
                         self.ignore_system_dirs,
                     );
 
-                    // 合并到全局祖先缓存
+                    // 合并到全局祖先缓存。一级目录互不重叠，map 里的键不会与已有缓存重复，
+                    // 直接插入即可（原来的 and_modify 分支永远走不到）
                     ancestor_cache.insert(dir.clone(), root_stats);
                     for (path, stats) in &ancestor_map {
-                        ancestor_cache
-                            .entry(path.clone())
-                            .and_modify(|existing| {
-                                if stats.total_size > existing.total_size {
-                                    *existing = *stats;
-                                }
-                            })
-                            .or_insert(*stats);
+                        ancestor_cache.insert(path.clone(), *stats);
                     }
 
                     // 1. 添加根目录条目
@@ -779,10 +791,13 @@ impl HotspotScanner {
             let partial: Vec<HotspotEntry> = all_entries.into_iter().take(self.top_n).collect();
             return Ok(HotspotScanResult {
                 entries: partial,
-                total_folders_scanned: total_scanned.load(Ordering::Relaxed),
+                // 目录总数统一取聚合缓存的实际目录数：以前 MFT 引擎算的是达阈值条目数、
+                // 降级引擎算的是一级目录数，同一个数字两种含义，前端没法对照
+                total_folders_scanned: ancestor_cache.len(),
                 scan_duration_ms: start_time.elapsed().as_millis() as u64,
                 scanned_total_size: total_size.load(Ordering::Relaxed),
                 is_full_scan: true,
+                backend: used_backend.code().to_string(),
             });
         }
 
@@ -791,10 +806,7 @@ impl HotspotScanner {
             let _ = app.emit(
                 "hotspot-scan:progress",
                 build_hotspot_progress(
-                    match backend {
-                        HotspotBackend::Mft => "mft",
-                        HotspotBackend::Walkdir => "walkdir",
-                    },
+                    used_backend.code(),
                     "result",
                     "正在生成热点目录列表",
                     total_scanned.load(Ordering::Relaxed),
@@ -843,10 +855,7 @@ impl HotspotScanner {
 
         if let Some(app) = app_handle {
             let mut final_progress = build_hotspot_progress(
-                match backend {
-                    HotspotBackend::Mft => "mft",
-                    HotspotBackend::Walkdir => "walkdir",
-                },
+                used_backend.code(),
                 "result",
                 "扫描完成",
                 total_scanned.load(Ordering::Relaxed),
@@ -863,10 +872,12 @@ impl HotspotScanner {
 
         Ok(HotspotScanResult {
             entries,
-            total_folders_scanned: total_scanned.load(Ordering::Relaxed),
+            // 与取消路径同口径：聚合缓存里的实际目录数
+            total_folders_scanned: ancestor_cache.len(),
             scan_duration_ms,
             scanned_total_size: total_size.load(Ordering::Relaxed),
             is_full_scan: true,
+            backend: used_backend.code().to_string(),
         })
     }
 
@@ -1083,13 +1094,20 @@ impl HotspotScanner {
             return true;
         }
 
-        // 检查路径是否包含 Windows 系统目录
-        if path_str.contains("\\windows\\") || path_str.ends_with("\\windows") {
-            return true;
-        }
-
-        // 检查是否为 Program Files 子目录
-        if path_str.contains("\\program files\\") || path_str.contains("\\program files (x86)\\") {
+        // Windows / Program Files 只按「盘根后的第一段」匹配，不再 contains 全路径：
+        // 之前 D:\Games\Windows\saves 这种中间恰好有 Windows 段的用户目录也会被误判，
+        // 导致它被强制展开、无法清理、父类型显示成 Windows。
+        // 第一段命中已覆盖 C:\Windows\... 与 C:\Program Files\... 的全部子路径；
+        // 末级目录名恰好在黑名单里的路径（如 ...\Microsoft\Windows）仍由上面的列表匹配兜住。
+        let first_segment = path
+            .components()
+            .skip_while(|component| !matches!(component, std::path::Component::Normal(_)))
+            .next()
+            .map(|component| component.as_os_str().to_string_lossy().to_lowercase());
+        if matches!(
+            first_segment.as_deref(),
+            Some("windows") | Some("program files") | Some("program files (x86)")
+        ) {
             return true;
         }
 
@@ -1603,12 +1621,13 @@ impl HotspotScanner {
             scan_duration_ms,
             scanned_total_size,
             is_full_scan: false,
+            backend: String::new(),
         })
     }
 }
 
 /// 文件夹统计信息（内部使用，pub(crate) 供 hotspot_engine 子模块引用）
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct FolderStats {
     pub(crate) total_size: u64,
     pub(crate) file_count: usize,
@@ -1644,5 +1663,42 @@ mod tests {
 
         let program_files = PathBuf::from("C:\\Program Files");
         assert!(HotspotScanner::is_protected_directory(&program_files));
+    }
+
+    /// 保护判断只认「盘根后的第一段」：Windows / Program Files 的全部子路径
+    /// 必须仍然命中；但用户目录中间恰好夹着 Windows 段的不能再误判 ——
+    /// 误判会让那个目录被强制展开、无法清理、父类型显示成 Windows。
+    #[test]
+    fn protected_directory_does_not_match_mid_path_windows_segment() {
+        // 盘根第一段命中：整个子树都算保护目录
+        assert!(HotspotScanner::is_protected_directory(&PathBuf::from(
+            "C:\\Windows\\System32\\drivers"
+        )));
+        assert!(HotspotScanner::is_protected_directory(&PathBuf::from(
+            "C:\\Program Files\\SomeApp\\cache"
+        )));
+        // 中间段恰好叫 Windows：不再误判
+        assert!(!HotspotScanner::is_protected_directory(&PathBuf::from(
+            "D:\\Games\\Windows\\saves"
+        )));
+        // 末级目录名恰好在黑名单里：仍由列表匹配兜住（保守方向）
+        assert!(HotspotScanner::is_protected_directory(&PathBuf::from(
+            "C:\\Users\\Evan\\AppData\\Roaming\\Microsoft\\Windows"
+        )));
+    }
+
+    /// 清理防线：保护目录、巨型系统目录和盘根都必须被拒，
+    /// 这是 IPC 层的最后防线，不能依赖前端按钮的多重判定。
+    #[test]
+    fn cleanup_denied_reason_blocks_system_paths_and_roots() {
+        assert!(cleanup_denied_reason(&PathBuf::from("C:\\")).is_some());
+        assert!(cleanup_denied_reason(&PathBuf::from("C:\\Windows")).is_some());
+        assert!(cleanup_denied_reason(&PathBuf::from("C:\\Windows\\WinSxS")).is_some());
+        assert!(cleanup_denied_reason(&PathBuf::from("C:\\$Recycle.Bin")).is_some());
+        // 普通 AppData 缓存目录不拦（是否真的可清理仍由前端按钮判定）
+        assert!(cleanup_denied_reason(&PathBuf::from(
+            "C:\\Users\\Evan\\AppData\\Local\\SomeApp\\Cache"
+        ))
+        .is_none());
     }
 }

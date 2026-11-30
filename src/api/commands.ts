@@ -1159,6 +1159,8 @@ export interface HotspotScanResult {
   scanned_total_size: number;
   /** 鏄惁涓烘繁搴︽壂鎻忔ā寮?*/
   is_full_scan: boolean;
+  /** 实际使用的引擎：mft / walkdir。深度扫描降级时前端据此提示口径差异 */
+  backend?: string;
 }
 
 /**

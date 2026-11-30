@@ -505,7 +505,7 @@
     "stop": "停止掃描",
     "scanStopped": "掃描已停止",
     "scanStoppedDesc": "已取消目前掃描，可隨時重新開始。",
-    "deepScanReadOnly": "深度掃描模式：僅供檢視分析，清理功能已禁用以保護系統安全",
+    "deepScanReadOnly": "深度掃描模式：僅供檢視分析，清理功能已禁用以保護系統安全", "walkdirHint": "本次使用一般走訪引擎（非系統管理員或非 NTFS 分割區時自動降級）：僅統計前幾層目錄，深層目錄的體積可能偏小。",
     "folderCount": "共 {{count}} 個資料夾",
     "coverageTitle": "掃描遍歷到的檔案累計大小；系統保護目錄可能因效能原因跳過",
     "durationValue": "耗時 {{time}}s",
