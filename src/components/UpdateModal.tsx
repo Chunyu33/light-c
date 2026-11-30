@@ -12,7 +12,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Download, RefreshCw, CheckCircle, AlertCircle, Sparkles, FileText, AlertTriangle } from 'lucide-react';
+import { X, Download, RefreshCw, CheckCircle, AlertCircle, Sparkles, FileText, AlertTriangle, CloudDownload } from 'lucide-react';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { openUrl } from '@tauri-apps/plugin-opener';
@@ -48,8 +48,16 @@ interface UpdateModalProps {
 function getErrorMessage(error: unknown, translate: (key: string) => string): string {
   const errorStr = error instanceof Error ? error.message : String(error);
   
-  // 网络相关错误
-  if (errorStr.includes('network') || errorStr.includes('fetch') || errorStr.includes('connect')) {
+  // 网络相关错误：reqwest 的 "error sending request for url" 是国内访问 GitHub
+  // 被 DNS 污染/断网时的主要报错，必须在此归类为友好文案，否则会原样透出
+  // 用户看不懂的技术信息（“更新失败”弹窗直接展示原始 URL 报错的场景）。
+  if (
+    errorStr.includes('network') ||
+    errorStr.includes('fetch') ||
+    errorStr.includes('connect') ||
+    errorStr.includes('sending request') ||
+    errorStr.includes('dns')
+  ) {
     return translate('updateErrorNetwork');
   }
   
@@ -141,14 +149,6 @@ export function UpdateModal({ autoCheck = true }: UpdateModalProps) {
     setPortableDialogOpen(true);
     setIsCheckingPortableVersion(true);
 
-    // 渠道地址来自官方 download.json，失败时沿用内置网盘地址，保证按钮永远可用。
-    try {
-      const config = await getOfficialDownloadConfig();
-      setDownloadConfig({ netDiskUrl: config.netDiskUrl });
-    } catch (error) {
-      console.error('读取官方下载配置失败，沿用内置网盘地址:', error);
-    }
-
     try {
       // 只查询版本用于提示，不下载也不安装。
       const updateResult = await check();
@@ -174,17 +174,31 @@ export function UpdateModal({ autoCheck = true }: UpdateModalProps) {
     });
   }, []);
 
-  /** 打开官方渠道；网盘地址保持使用官方配置里的作者网盘。 */
-  const handleOpenPortableChannel = useCallback(async (url: string, channel: 'website' | 'netDisk') => {
+  // 渠道地址来自官方 download.json（GitHub 不可达时落到内置网盘地址兑底），
+  // 挂载即拉取一次：安装版更新失败引导与便携版引导共用同一份网盘地址，
+  // 避免两个场景各自拉取造成配置不一致。
+  useEffect(() => {
+    getOfficialDownloadConfig()
+      .then((config) => setDownloadConfig({ netDiskUrl: config.netDiskUrl }))
+      .catch((error) => {
+        console.error('读取官方下载配置失败，沿用内置网盘地址:', error);
+      });
+  }, []);
+
+  /**
+   * 打开外部渠道并提示。提示文案由调用方按场景传入：安装版更新失败引导
+   * 与便携版引导共用同一套 openUrl + toast 流程，避免两处各写一份相似实现。
+   */
+  const handleOpenChannel = useCallback(async (url: string, titleKey: string, descriptionKey: string) => {
     try {
       await openUrl(url);
       showToast({
         type: 'info',
-        title: channel === 'website' ? uiT('websiteOpened') : uiT('netDiskOpened'),
-        description: uiT('portableUpdateHint'),
+        title: uiT(titleKey),
+        description: uiT(descriptionKey),
       });
     } catch (error) {
-      console.error('打开便携版下载渠道失败:', error);
+      console.error('打开下载渠道失败:', error);
       showToast({
         type: 'error',
         title: uiT('downloadOpenFailed'),
@@ -506,11 +520,11 @@ export function UpdateModal({ autoCheck = true }: UpdateModalProps) {
                 </div>
               </div>
 
-              {/* 提示条：浅色底 + 1px 边框，去掉原来的大块警示底色 */}
+              {/* 提示条：讲清失败原因（国内 DNS 污染常见）并指路网盘，不再重复标题文案 */}
               <div className="mt-[1.14em] flex items-start gap-[0.57em] rounded-[0.71em] border border-[var(--border-color)] bg-[var(--bg-main)] px-[0.86em] py-[0.64em]">
                 <AlertTriangle className="mt-[0.14em] h-[0.86em] w-[0.86em] shrink-0 text-[var(--color-warning)]" />
                 <p className="text-[0.79em] leading-relaxed text-[var(--text-muted)]">
-                  {t('updateFailed')}
+                  {uiT('updateFailedNetDiskHint')}
                 </p>
               </div>
 
@@ -520,6 +534,14 @@ export function UpdateModal({ autoCheck = true }: UpdateModalProps) {
                   className="flex-1 rounded-[0.71em] border border-[var(--border-default)] bg-[var(--bg-card)] px-[1em] py-[0.64em] text-[0.86em] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   {t('close')}
+                </button>
+                {/* 网盘下载入口：GitHub 受 DNS 污染时更新重试大概率仍失败，直接给出可用的下载渠道 */}
+                <button
+                  onClick={() => handleOpenChannel(downloadConfig.netDiskUrl, 'netDiskOpened', 'updateNetDiskHint')}
+                  className="flex flex-1 items-center justify-center gap-[0.43em] rounded-[0.71em] border border-[var(--border-default)] bg-[var(--bg-card)] px-[1em] py-[0.64em] text-[0.86em] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  <CloudDownload className="h-[0.86em] w-[0.86em]" />
+                  {uiT('goNetDiskDownload')}
                 </button>
                 <button
                   onClick={handleRetry}
@@ -555,7 +577,13 @@ export function UpdateModal({ autoCheck = true }: UpdateModalProps) {
         checkFailed={portableCheckFailed}
         netDiskUrl={downloadConfig.netDiskUrl}
         officialWebsiteUrl={LIGHTC_OFFICIAL_WEBSITE_URL}
-        onOpenChannel={handleOpenPortableChannel}
+        onOpenChannel={(url, channel) =>
+          handleOpenChannel(
+            url,
+            channel === 'website' ? 'websiteOpened' : 'netDiskOpened',
+            'portableUpdateHint',
+          )
+        }
         onClose={() => setPortableDialogOpen(false)}
       />
     </>
