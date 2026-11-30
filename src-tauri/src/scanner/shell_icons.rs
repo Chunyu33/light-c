@@ -47,13 +47,29 @@ extern "system" {
 }
 const SYSTEM_CLSIDS: &[&str] = &[
     "{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
-    "{450D8FBA-AD25-11D0-98A6-006008059382}",
-    "{F02C1A0D-BE21-4350-88B0-7367288F2C01}",
+    "{450D8FBA-AD25-11D0-98A8-0800361B1103}",
+    "{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}",
     "{645FF040-5081-101B-9F08-00AA002F954E}",
     "{59031A47-3F72-44A7-89C5-5595FE6B30EE}",
     "{374DE290-123F-4565-9164-39C4925E467B}",
     // Linux 是 Windows 功能入口，不应因使用导航窗格固定标记被识别为第三方项目。
     "{B2B4A4D1-2754-4140-A2EB-9A76D9D7CDC6}",
+    // 下列为本机 Windows 11 实测的系统 Namespace 节点（此电脑文件夹、桌面、图库等）。
+    // 清单不可能穷举所有系统 GUID，未命中的仍由系统组件路径库底保护。
+    "{088E3905-0323-4B02-9826-5D99428E115F}",
+    "{031E4825-7B94-4DC3-B131-E946B44C8DD5}",
+    "{1CF1260C-4DD0-4EBB-811F-33C572699FDE}",
+    "{24AD3AD4-A569-4530-98E1-AB02F9417AA8}",
+    "{26EE0668-A00A-44D7-9371-BEB064C98683}",
+    "{3ADD1653-EB32-4CB0-BBD7-DFA0ABB5ACCA}",
+    "{3DFDF296-DBEC-4FB4-81D1-6A3438BCF4DE}",
+    "{4336A54D-038B-4685-AB02-99BB52D3FB8B}",
+    "{A0953C92-50DC-43BF-BE83-3742FED03C9C}",
+    "{A8CDFF1C-4878-43BE-B5FD-F8091C1C60D0}",
+    "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}",
+    "{D3162B92-9365-467A-956B-92703ACA08AF}",
+    "{E88865EA-0E1C-4E20-9AA6-EDCD0212C87C}",
+    "{F86FA3AB-70D2-4FC7-9C99-FCBF05467F3A}",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -211,15 +227,24 @@ pub fn scan_shell_icons() -> Result<Vec<ShellIconInfo>, String> {
         }
     }
 
+    // 彻底删除（防复活锁定）后的节点已不在 Namespace 子键里，必须从备份元数据找回来，
+    // 否则界面上没有任何入口能对它解锁或恢复。
+    collect_removed_mycomputer_entries(&mut entries);
+
     // 同一个 CLSID 可能同时存在于 HKCU、HKLM 或不同 Registry View；这些是真实不同的注册表节点，
     // 不能为了界面去重，否则只处理其中一个节点时，客户端仍可从另一处重新挂载图标。
     let mut unique_entries: HashMap<String, ShellIconInfo> = HashMap::new();
     for entry in entries {
+        // 枚举的 Debug 输出不是稳定承诺，去重键手动映射，避免升级后静默变化。
+        let entry_kind_key = match entry.entry_kind {
+            ShellEntryKind::MyComputer => "my-computer",
+            ShellEntryKind::NavigationPane => "navigation-pane",
+        };
         let key = format!(
             "{}:{}:{}:{}",
             entry.hive.to_ascii_lowercase(),
             entry.registry_view.to_ascii_lowercase(),
-            format!("{:?}", entry.entry_kind).to_ascii_lowercase(),
+            entry_kind_key,
             entry.clsid.to_ascii_lowercase()
         );
         unique_entries.entry(key).or_insert(entry);
@@ -227,6 +252,85 @@ pub fn scan_shell_icons() -> Result<Vec<ShellIconInfo>, String> {
     let mut entries: Vec<ShellIconInfo> = unique_entries.into_values().collect();
     entries.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
     Ok(entries)
+}
+
+/// 把“已彻底删除（父级锁定防复活）”的此电脑入口从备份元数据里找回来。
+///
+/// 这些节点已从 Namespace 中物理删除，正常扫描枚举不到；如果不补上，
+/// 界面上就没有解锁/恢复的入口，用户只能手动打开备份目录。
+/// 目标键仍存在的（旧版锁定方式保留的空节点）交给正常扫描，避免重复。
+fn collect_removed_mycomputer_entries(entries: &mut Vec<ShellIconInfo>) {
+    let directory = backup_dir();
+    let Ok(dir_entries) = fs::read_dir(&directory) else {
+        return;
+    };
+    for item in dir_entries.filter_map(|entry| entry.ok()) {
+        let path = item.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(json) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(backup) = serde_json::from_str::<ShellIconBackup>(&json) else {
+            continue;
+        };
+        if !matches!(backup.target.entry_kind, ShellEntryKind::MyComputer) {
+            continue;
+        }
+        let target = backup.target;
+        // 保存时已经 normalize 过；这里再兜一次格式，坏数据直接跳过。
+        let Ok(context) = target_context(&target) else {
+            continue;
+        };
+        // 目标键仍存在时交给正常扫描（它能读到真实 ACL 与名称），不重复上报。
+        if open_target_key(&target, context, KEY_READ | context.view_flags).is_ok() {
+            continue;
+        }
+        // 节点已删除：名称从 HKCR 的 CLSID 注册信息里恢复（CLSID 通常仍在），
+        // 读不到就退回 CLSID 本身，保证界面上至少能认出这是哪个节点。
+        let clsid_key = RegKey::predef(HKEY_CLASSES_ROOT)
+            .open_subkey_with_flags(
+                format!(r"CLSID\{}", target.clsid),
+                KEY_READ | context.view_flags,
+            )
+            .ok();
+        let raw_name = clsid_key
+            .as_ref()
+            .and_then(|key| key.get_value::<String, _>("").ok())
+            .filter(|value| !value.trim().is_empty());
+        let name = raw_name
+            .as_deref()
+            .map(resolve_indirect_string)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| target.clsid.clone());
+        let source_path = clsid_key.as_ref().and_then(find_source_path);
+        let known_application =
+            identify_known_application(&target.clsid, &name, source_path.as_deref());
+        let application_name = identify_application(&target.clsid, &name, source_path.as_deref());
+        let is_system_protected = SYSTEM_CLSIDS
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(&target.clsid))
+            || (source_path.as_deref().is_some_and(is_system_component_path)
+                && known_application.is_none());
+        if is_system_protected {
+            continue;
+        }
+        entries.push(ShellIconInfo {
+            entry_kind: ShellEntryKind::MyComputer,
+            clsid: target.clsid.clone(),
+            name,
+            application_name,
+            reg_path: registry_path(&target),
+            hive: target.hive.clone(),
+            registry_view: target.registry_view.clone(),
+            source_path,
+            risk_level: "locked".to_string(),
+            risk_reason: "已彻底删除并锁定防复活，可恢复或解锁".to_string(),
+            is_system_protected: false,
+            is_locked: true,
+        });
+    }
 }
 
 fn build_shell_icon_info(
@@ -432,11 +536,38 @@ fn identify_known_application(
         (&["115", "115科技"][..], "115"),
     ];
     for (markers, application_name) in known_applications {
-        if markers.iter().any(|marker| haystack.contains(marker)) {
+        if markers
+            .iter()
+            .any(|marker| matches_marker(&haystack, marker))
+        {
             return Some(application_name);
         }
     }
     None
+}
+
+/// 判断标记词是否命中。
+/// 纯数字标记（如 "115"）必须独立出现：路径片段 "e1150.dll"、名字里的普通数字
+/// 都不能被误认成 115 网盘；文本类标记（"wps"/“百度”）保持原来的包含匹配。
+fn matches_marker(haystack: &str, marker: &str) -> bool {
+    if !marker.chars().all(|ch| ch.is_ascii_digit()) {
+        return haystack.contains(marker);
+    }
+    let mut cursor = 0;
+    while let Some(relative) = haystack[cursor..].find(marker) {
+        let begin = cursor + relative;
+        let end = begin + marker.len();
+        // 数字两侧不是字母/数字才算是独立标记（开头、结尾视为边界）。
+        let is_boundary =
+            |ch: Option<char>| ch.map_or(true, |value| !value.is_ascii_alphanumeric());
+        let before_ok = is_boundary(haystack[..begin].chars().next_back());
+        let after_ok = is_boundary(haystack[end..].chars().next());
+        if before_ok && after_ok {
+            return true;
+        }
+        cursor = begin + 1;
+    }
+    false
 }
 
 /// 普通删除或强力锁定前统一重新校验目标，不能信任前端传入任意注册表路径。
@@ -607,18 +738,23 @@ pub fn unlock_shell_icon(target: &ShellIconTarget) -> Result<ShellIconOperationR
         return Err("导航窗格入口不支持防复活锁定".to_string());
     }
     let context = target_context(&target)?;
-    let backup =
-        find_latest_backup(&target)?.ok_or_else(|| "未找到该节点的 ACL 备份".to_string())?;
+    // 备份缺失也能解锁：LightC 加的拒绝 ACE 可以确定性识别，不依赖元数据；
+    // 否则用户手动清理了备份目录后节点就永远锁死，没有任何入口能解开。
+    let backup = find_latest_backup(&target)?;
     let namespace_key = open_namespace_key(context, KEY_READ | WRITE_DAC | WRITE_OWNER)?;
     // 新版防复活锁在父级，解锁时必须同时恢复父级，否则软件仍无法重新创建节点。
-    if let Some(namespace_sddl) = backup.namespace_acl_sddl.as_deref() {
+    let mut namespace_unlocked = false;
+    if let Some(namespace_sddl) = backup.as_ref().and_then(|item| item.namespace_acl_sddl.as_deref())
+    {
         restore_acl(&namespace_key, namespace_sddl)?;
+        namespace_unlocked = true;
     } else if read_acl_sddl(&namespace_key)?
         .as_deref()
         .is_some_and(is_lightc_namespace_lock_sddl_ref)
     {
-        // 旧版备份没有父级快照，只能移除 LightC 自己的拒绝 ACE，保留其他系统 ACL。
+        // 没有父级快照（旧版备份或备份丢失）时，只移除 LightC 自己的拒绝 ACE，保留其他系统 ACL。
         remove_lightc_lock_acl(&namespace_key)?;
+        namespace_unlocked = true;
     }
     // 物理删除后的目标键不存在是正常状态，解锁只需恢复父级权限即可。
     if let Ok(key) = open_target_key(
@@ -626,14 +762,29 @@ pub fn unlock_shell_icon(target: &ShellIconTarget) -> Result<ShellIconOperationR
         context,
         KEY_READ | WRITE_DAC | WRITE_OWNER | context.view_flags,
     ) {
-        if let Some(acl_sddl) = backup.acl_sddl.as_deref() {
+        if let Some(acl_sddl) = backup.as_ref().and_then(|item| item.acl_sddl.as_deref()) {
             restore_acl(&key, acl_sddl)?;
+        } else if read_acl_sddl(&key)?
+            .as_deref()
+            .is_some_and(is_lightc_lock_sddl_ref)
+        {
+            remove_lightc_lock_acl(&key)?;
         }
     }
+    // 父级锁未动过（既无快照也无 LightC 锁）时提示用户：可能早已解锁，无需重复操作。
+    let message = if !namespace_unlocked {
+        "未发现 LightC 防复活锁，无需解锁；节点内容未恢复".to_string()
+    } else if backup.is_some() {
+        "防复活权限已解除，当前节点内容未恢复".to_string()
+    } else {
+        // 此时只能按 LightC 标记摘除自家拒绝项，无法还原完整原始 ACL。
+        "已移除 LightC 防复活权限（备份元数据缺失，仅解除 LightC 添加的拒绝项）；节点内容未恢复".to_string()
+    };
     Ok(ShellIconOperationResult {
         success: true,
-        message: "防复活权限已解除，当前节点内容未恢复".to_string(),
-        backup_path: Some(backup.backup_path),
+        message,
+        // 命名歧义：解锁并未恢复节点内容，备份路径仅提示用户可另行手动导入。
+        backup_path: backup.map(|item| item.backup_path),
         needs_explorer_refresh: true,
     })
 }
@@ -1370,9 +1521,12 @@ fn is_system_component_path(path: &str) -> bool {
     let windows_root = std::env::var("WINDIR")
         .unwrap_or_else(|_| "C:\\Windows".to_string())
         .to_ascii_lowercase();
-    expanded.starts_with(&format!("{}\\system32", windows_root))
-        || expanded.starts_with(&format!("{}\\syswow64", windows_root))
+    // 整个 Windows 目录都算系统范围，而不只 system32/syswow64：
+    // explorer.exe 这类系统 Shell 宿主直接躺在 Windows 根目录下，
+    // 只看 system32 会把宿主为 explorer 的系统节点误判成第三方。
+    expanded.starts_with(&format!("{}\\", windows_root))
         || expanded.contains("\\microsoft\\")
+        || expanded.contains("\\microsoft ")
 }
 
 fn expand_environment_variables(path: &str) -> String {
@@ -1763,9 +1917,41 @@ fn hidden_command(program: &str, args: &[&str]) -> Result<std::process::Output, 
 mod tests {
     use super::{
         identify_application, identify_known_application, is_lightc_lock_sddl,
-        is_system_component_path, normalize_clsid, registry_path,
+        is_system_component_path, matches_marker, normalize_clsid, registry_path,
         remove_lightc_lock_aces_from_sddl, ShellEntryKind, ShellIconTarget,
     };
+
+    /// 纯数字标记（如 115 网盘的 "115"）必须独立成词，路径/名字里的普通数字不能误报。
+    #[test]
+    fn numeric_markers_require_word_boundaries() {
+        assert!(matches_marker("115网盘 主页", "115"));
+        assert!(matches_marker("115", "115"));
+        assert!(!matches_marker("e1150.dll", "115"));
+        assert!(!matches_marker("name115", "115"));
+        // 文本标记保持原有的包含匹配
+        assert!(matches_marker("kwps cloud shell", "wps"));
+    }
+
+    #[test]
+    fn known_application_number_markers_do_not_misfire() {
+        assert!(identify_known_application("", "115网盘空间", None).is_some());
+        assert_eq!(identify_known_application("", "工具1150", None), None);
+    }
+
+    /// 系统 Windows 目录整体受保护：explorer.exe 这类宿主在 Windows 根目录下，
+    /// 只看 system32 会漏；同时不能把 windowsfoo 这类前缀相似的名字误判成系统。
+    #[test]
+    fn whole_windows_dir_is_system_scope() {
+        assert!(is_system_component_path(r"C:\Windows\explorer.exe"));
+        assert!(is_system_component_path(r"%SystemRoot%\System32\shell32.dll"));
+        assert!(is_system_component_path(
+            r"C:\Program Files\Microsoft OneDrive\fileprovider.dll"
+        ));
+        assert!(!is_system_component_path(
+            r"C:\Program Files\BaiduNetdisk\BaiduShell.dll"
+        ));
+        assert!(!is_system_component_path(r"C:\WindowsFoo\evil.dll"));
+    }
 
     #[test]
     fn normalizes_only_guid_clsid() {

@@ -147,12 +147,11 @@ where
     F: Fn(DiskGrowthScanProgress) + Sync,
 {
     let drive_letter = normalize_drive_letter(drive_letter)?;
-    let root = format!("{}:\\", drive_letter);
-    scan_disk_with_progress(&root, DEFAULT_MAX_DEPTH, progress)
+    scan_disk_with_progress(&drive_letter, DEFAULT_MAX_DEPTH, progress)
 }
 
 fn scan_disk_with_progress<F>(
-    root: &str,
+    drive_letter: &char,
     max_depth: u8,
     progress: &F,
 ) -> Result<FullDiskScanResult, String>
@@ -161,11 +160,8 @@ where
 {
     let start = Instant::now();
     let mut phase_durations = Vec::new();
-    let drive_letter = root
-        .chars()
-        .find(|c| c.is_ascii_alphabetic())
-        .ok_or_else(|| "无效的磁盘路径，无法识别盘符".to_string())?
-        .to_ascii_uppercase();
+    // 上层 scan_drive_with_progress 已完成盘符规范化，这里不再重新扫描字符串找盘符
+    let drive_letter = drive_letter.to_ascii_uppercase();
     let drive_root = format!("{}:\\", drive_letter);
 
     ensure_fixed_drive(&drive_root)?;
@@ -272,14 +268,16 @@ fn ensure_fixed_drive(root: &str) -> Result<(), String> {
 }
 
 fn normalize_drive_letter(value: &str) -> Result<char, String> {
-    let Some(letter) = value
-        .chars()
-        .find(|character| character.is_ascii_alphabetic())
-    else {
-        return Err("无效的磁盘盘符".to_string());
-    };
+    // 只接受 "D" / "D:" / "D:\" / "D:/" 这类盘符表达式；
+    // 之前用“找第一个字母”的宽松写法，传 "/data" 之类路径会误取 d 当盘符。
+    let trimmed = value.trim().trim_end_matches(|c| c == '\\' || c == '/');
+    let bytes = trimmed.as_bytes();
+    let is_drive_form = bytes.len() == 1 || (bytes.len() == 2 && bytes[1] == b':');
+    if !is_drive_form || !bytes.first().is_some_and(|byte| byte.is_ascii_alphabetic()) {
+        return Err(format!("无效的磁盘盘符: {}", value));
+    }
     // 前端可能传入 D、D: 或 D:\，这里只保留盘符，保证同一磁盘只对应一组快照。
-    Ok(letter.to_ascii_uppercase())
+    Ok((bytes[0] as char).to_ascii_uppercase())
 }
 
 /// 一次遍历建出目录索引：BFS 往下走的同时把路径拼成**最终形式**（正斜杠 + 小写）。

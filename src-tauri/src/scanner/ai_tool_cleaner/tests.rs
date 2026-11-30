@@ -31,7 +31,7 @@ fn only_whitelisted_directories_are_collected() {
 
     let scanner = AiToolScanner::new();
     let mut entries = Vec::new();
-    scanner.collect_cleanable_children(&base, &[], &mut entries);
+    scanner.collect_cleanable_children(&base, &[], &[], &mut entries);
 
     assert_eq!(entries.len(), 2, "只应命中 Cache 与 ShaderCache");
     let cache = entries.iter().find(|entry| entry.name == "Cache").unwrap();
@@ -53,12 +53,12 @@ fn extra_names_only_apply_when_requested() {
 
     // 不给额外名单：`.tmp` 不算缓存（别的工具里它可能是重要暂存区）
     let mut without = Vec::new();
-    scanner.collect_cleanable_children(&base, &[], &mut without);
+    scanner.collect_cleanable_children(&base, &[], &[], &mut without);
     assert!(without.is_empty(), "`.tmp` 不该进全局白名单");
 
     // 给了额外名单：才算
     let mut with = Vec::new();
-    scanner.collect_cleanable_children(&base, &[".tmp"], &mut with);
+    scanner.collect_cleanable_children(&base, &[".tmp"], &[], &mut with);
     assert_eq!(with.len(), 1);
     assert_eq!(with[0].name, ".tmp");
 
@@ -70,7 +70,7 @@ fn extra_names_only_apply_when_requested() {
 fn missing_root_is_ignored() {
     let scanner = AiToolScanner::new();
     let mut entries = Vec::new();
-    scanner.collect_cleanable_children(Path::new(r"Z:\definitely-not-exists"), &[], &mut entries);
+    scanner.collect_cleanable_children(Path::new(r"Z:\definitely-not-exists"), &[], &[], &mut entries);
     assert!(entries.is_empty());
 }
 
@@ -104,7 +104,7 @@ fn cache_inside_extension_or_plugin_dirs_is_skipped() {
 
     let scanner = AiToolScanner::new();
     let mut entries = Vec::new();
-    scanner.collect_cleanable_children(&base, &[], &mut entries);
+    scanner.collect_cleanable_children(&base, &[], &[], &mut entries);
 
     assert_eq!(entries.len(), 1, "只有根目录下的 Cache 应该被收集");
     assert_eq!(entries[0].name, "Cache");
@@ -211,7 +211,7 @@ fn doubao_layout_separates_cache_from_sandbox_runtime() {
 
     // ① 豆包自己的名单：downloads 算，bases / sandbox_envs_dir / gecko_cache 不算
     let mut entries = Vec::new();
-    scanner.collect_cleanable_children(&base, &["downloads"], &mut entries);
+    scanner.collect_cleanable_children(&base, &["downloads"], &[], &mut entries);
 
     let mut names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
     names.sort_unstable();
@@ -224,11 +224,58 @@ fn doubao_layout_separates_cache_from_sandbox_runtime() {
 
     // ② 不给额外名单（其它工具）：downloads 不算。防止有人把它塞进全局白名单
     let mut without = Vec::new();
-    scanner.collect_cleanable_children(&base, &[], &mut without);
+    scanner.collect_cleanable_children(&base, &[], &[], &mut without);
     assert!(
         without.iter().all(|entry| entry.name != "downloads"),
         "downloads 只能按工具授权，不能进全局白名单"
     );
 
     let _ = fs::remove_dir_all(&base);
+}
+
+/// CLI 的日志目录名是单数 `log`（Codex 官方就是 `~/.codex/log`），
+/// 全局白名单里必须有它，否则 CLI 工具的日志永远扫不到。
+#[test]
+fn singular_log_dir_is_collected() {
+    let base = std::env::temp_dir().join("lightc-ai-clean-log");
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(base.join("log")).unwrap();
+    fs::write(base.join("log").join("cli.log"), vec![0u8; 256]).unwrap();
+
+    let scanner = AiToolScanner::new();
+    let mut entries = Vec::new();
+    scanner.collect_cleanable_children(&base, &[], &[], &mut entries);
+
+    assert_eq!(entries.len(), 1, "单数 `log` 目录应该被收集");
+    assert_eq!(entries[0].name, "log");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// 前缀规则用于升级残留（如 Codex 的 `.previous-<uuid>` 旧运行时），
+/// 且只对授权它的工具生效：正在使用的前缀本体和其它工具的同名目录都不能删。
+#[test]
+fn prefix_rules_are_scoped_to_their_tool() {
+    let scanner = AiToolScanner::new();
+
+    // Codex 授权了 `codex-primary-runtime.previous-`：旧版本运行时是升级残留，可清
+    assert!(scanner.is_managed_cache_dir(
+        &user_profile()
+            .join(".cache")
+            .join("codex-runtimes")
+            .join("codex-primary-runtime.previous-test")
+    ));
+
+    // 前缀本体（不带 previous）是正在使用的运行时，不在任何名单里
+    assert!(!scanner.is_managed_cache_dir(
+        &user_profile()
+            .join(".cache")
+            .join("codex-runtimes")
+            .join("codex-primary-runtime")
+    ));
+
+    // 其它工具没有这个前缀授权：同名目录在别的工具根下必须拒绝
+    assert!(!scanner.is_managed_cache_dir(
+        &appdata().join("devin").join("codex-primary-runtime.previous-test")
+    ));
 }

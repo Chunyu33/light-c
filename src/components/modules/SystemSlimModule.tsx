@@ -67,7 +67,7 @@ const itemColors: Record<string, { bg: string; text: string }> = {
  *
  * 中文说明：按钮文案必须反映真实状态，而不是固定文案：
  *   - 休眠项：开启时"关闭休眠"，已关闭时"开启休眠"；
- *   - 后端 action_text 是中文（无需清理 / 深度清理 / 执行清理 / 重新检测），
+ *   - 后端 actionText 是中文（无需清理 / 深度清理 / 执行清理 / 重新检测），
  *     在其它语言下需要通过它反查对应的多语言键，避免英文/日文界面出现中文按钮。
  */
 function getActionLabel(
@@ -78,7 +78,7 @@ function getActionLabel(
     return translate(item.enabled ? 'systemSlim.items.hibernation.disable' : 'systemSlim.items.hibernation.enable');
   }
 
-  // action_text 与多语言键的对应关系；键顺序与后端文案一一对应。
+  // actionText 与多语言键的对应关系；键顺序与后端文案一一对应。
   const actionTextToKey: Record<string, string> = {
     无需清理: 'noCleanup',
     开始清理: 'startCleanup',
@@ -86,14 +86,18 @@ function getActionLabel(
     执行清理: 'runCleanup',
     重新检测: 'rescan',
     打开设置: 'openSettings',
+    // 虚拟内存项的后端实际文案（此前误写成"打开设置"，永远匹配不上，英/日界面会退回中文）
+    打开系统设置: 'openSettings',
+    // 后台分析期间的按钮文案
+    '分析中…': 'analyzing',
   };
-  const matchedKey = actionTextToKey[item.action_text];
+  const matchedKey = actionTextToKey[item.actionText];
   if (matchedKey) {
     return translate(`systemSlim.actions.${matchedKey}`);
   }
 
   // 后端新增文案而前端还没补多语言键时，至少不要退回静态旧文案（会造成状态不一致）。
-  return item.action_text || translate(`systemSlim.items.${item.id}.action`);
+  return item.actionText || translate(`systemSlim.items.${item.id}.action`);
 }
 
 /**
@@ -126,7 +130,7 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
   // 本地状态
   const [status, setStatus] = useState<SystemSlimStatus | null>(null);
   // DISM 分析进度：只在 WinSxS 两项"分析中"时展示，避免几十秒里只有一个转圈
-  const [winsxsProgress, setWinsxsProgress] = useState<{ percent: number; elapsed_ms: number } | null>(null);
+  const [winsxsProgress, setWinsxsProgress] = useState<{ percent: number; elapsedMs: number } | null>(null);
   // 刚执行过组件清理时记下清理前的可回收量：分析结果回来才能说"到底有没有释放"，
   // 命令返回那一刻是不知道的（DISM 要重新分析才知道）。
   const pendingCleanupRef = useRef<{ before: number; resetBase: boolean } | null>(null);
@@ -160,14 +164,14 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
     summary: () => {
       if (!status) return null;
       return [
-        `系统瘦身可处理 ${status.items.length} 项，合计可释放约 ${formatSize(status.total_reclaimable)}。`,
-        status.is_admin
+        `系统瘦身可处理 ${status.items.length} 项，合计可释放约 ${formatSize(status.totalReclaimable)}。`,
+        status.isAdmin
           ? '当前已取得管理员权限，可以处理需要权限的项目。'
           : '当前没有管理员权限，需要权限的项目只能给出说明、无法直接处理。',
       ].join('');
     },
     // 只读读取：瘦身项列表（就是界面上那一列）。
-    // 每条带上后端给的 status_text 与"能不能处理"，模型才不可能凭名字猜。
+    // 每条带上后端给的 statusText 与"能不能处理"，模型才不可能凭名字猜。
     readItems: (_targetId, offset, limit) => {
       const items = status?.items ?? [];
       if (items.length === 0) {
@@ -185,7 +189,7 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
         total: items.length,
         lines: items.slice(offset, offset + limit).map((item) => {
           const size = item.size > 0 ? formatSize(item.size) : '未统计';
-          return `${item.name}  ${size}  （${item.status_text}${item.actionable ? '，可处理' : '，当前不可处理'}）`;
+          return `${item.name}  ${size}  （${item.statusText}${item.actionable ? '，可处理' : '，当前不可处理'}）`;
         }),
       };
     },
@@ -202,10 +206,10 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
         `名称：${item.name}`,
         `说明：${item.description}`,
         `可释放：${item.size > 0 ? formatSize(item.size) : '未统计'}`,
-        `当前状态：${item.status_text}`,
+        `当前状态：${item.statusText}`,
         item.warning ? `⚠️ 风险提示：${item.warning}` : '',
         item.actionable
-          ? `可执行的操作：${item.action_text}`
+          ? `可执行的操作：${item.actionText}`
           : '当前状态下不能直接处理（通常是缺管理员权限，或该状态不允许操作）',
       ]
         .filter(Boolean)
@@ -271,7 +275,7 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
 
     // DISM 分析的百分比：几十秒的等待里只有这个能让用户确认"在推进"
     register(
-      listen<{ percent: number; elapsed_ms: number }>('system-slim:winsxs-progress', (event) => {
+      listen<{ percent: number; elapsedMs: number }>('system-slim:winsxs-progress', (event) => {
         if (!disposed) setWinsxsProgress(event.payload ?? null);
       }),
     );
@@ -293,7 +297,7 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
           .filter((item) => item.enabled)
           .reduce((sum, item) => sum + item.size, 0);
 
-        const next = { ...current, items, total_reclaimable: total };
+        const next = { ...current, items, totalReclaimable: total };
         statusRef.current = next;
         setStatus(next);
         updateModuleState('system', {
@@ -350,28 +354,32 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
     };
   }, [updateModuleState, moduleT]);
 
+  // 操作收尾时把后端暂时读不到的项标记为"需重新检测"。
+  // 用 statusRef 读最新状态、在 updater 外做合并：updater 内带副作用会被 React 严格模式双调用。
   const markItemsNeedRescan = useCallback((itemIds: string[]) => {
-    setStatus((current) => {
-      if (!current) return current;
-      const idSet = new Set(itemIds);
-      const items = current.items.map((item) => {
-        if (!idSet.has(item.id)) return item;
-        return {
-          ...item,
-          enabled: false,
-          size: 0,
-          actionable: false,
-          action_text: moduleT('systemSlim.rescan'),
-          status_text: moduleT('systemSlim.done'),
-        };
-      });
-      updateModuleState('system', {
-        fileCount: items.filter((item) => item.actionable).length,
-        totalSize: items.filter((item) => item.enabled).reduce((sum, item) => sum + item.size, 0),
-      });
-      return { ...current, items, total_reclaimable: items.filter((item) => item.enabled).reduce((sum, item) => sum + item.size, 0) };
+    const current = statusRef.current;
+    if (!current) return;
+    const idSet = new Set(itemIds);
+    const items = current.items.map((item) => {
+      if (!idSet.has(item.id)) return item;
+      return {
+        ...item,
+        enabled: false,
+        size: 0,
+        actionable: false,
+        actionText: moduleT('systemSlim.rescan'),
+        statusText: moduleT('systemSlim.done'),
+      };
     });
-  }, [updateModuleState]);
+    const total = items.filter((item) => item.enabled).reduce((sum, item) => sum + item.size, 0);
+    const next = { ...current, items, totalReclaimable: total };
+    statusRef.current = next;
+    setStatus(next);
+    updateModuleState('system', {
+      fileCount: items.filter((item) => item.actionable).length,
+      totalSize: total,
+    });
+  }, [moduleT, updateModuleState]);
 
   /**
    * 操作结束后立即重新读取后端状态。
@@ -387,7 +395,7 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
       updateModuleState('system', {
         status: 'done',
         fileCount: result.items.filter((current) => current.actionable).length,
-        totalSize: result.total_reclaimable,
+        totalSize: result.totalReclaimable,
       });
     } catch (error) {
       // 刷新失败不影响操作结果本身，退化为提示用户手动重新检测。
@@ -417,7 +425,7 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
       updateModuleState('system', {
         status: 'done',
         fileCount: result.items.filter(i => i.actionable).length,
-        totalSize: result.total_reclaimable,
+        totalSize: result.totalReclaimable,
       });
     } catch (error) {
       console.error('加载系统瘦身状态失败:', error);
@@ -437,7 +445,7 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
 
   // 执行瘦身操作
   const runAction = useCallback(async (item: SlimItemStatus) => {
-    if (!status?.is_admin) {
+    if (!status?.isAdmin) {
       showToast({ title: moduleT('systemSlim.adminRequired'), description: moduleT('systemSlim.adminHint'), type: 'error' });
       return;
     }
@@ -453,12 +461,12 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
     const sizeBefore = status?.items.find((current) => current.id === item.id)?.size ?? 0;
     // 先用本地状态兜底，避免后端首条进度到达前出现"点了没反应"的空窗。
     setOperationProgress({
-      item_id: item.id,
+      itemId: item.id,
       phase: 'preparing',
       message: moduleT('systemSlim.progressPreparing'),
       percent: 0,
       status: 'running',
-      elapsed_ms: 0,
+      elapsedMs: 0,
     });
 
     try {
@@ -573,7 +581,7 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
       headerExtra={
         status && (
           <div className="flex items-center gap-2 text-xs">
-            {status.is_admin ? (
+            {status.isAdmin ? (
               <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600">
                 <CheckCircle2 className="w-3 h-3" />
                 {moduleT('systemSlim.administrator')}
@@ -626,7 +634,7 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
               const colors = itemColors[item.id] || itemColors.winsxs;
               const isLoading = actionLoading === item.id;
               // 禁用条件与按钮样式共用同一个判定，避免"看着能点、点了没反应"。
-              const isItemButtonDisabled = !item.actionable || !status.is_admin || isActionBusy;
+              const isItemButtonDisabled = !item.actionable || !status.isAdmin || isActionBusy;
 
               return (
                 <div
@@ -652,7 +660,7 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
                           <h4 className="text-sm font-semibold text-[var(--fg-primary)]">
                             {moduleT(`systemSlim.items.${item.id}.name`, { defaultValue: item.name })}
                             {/* 搜索索引重建依赖本机 SearchAPI.dll，尚未在真实环境充分验证，临时标注 Beta */}
-                            {item.id === 'search_index' && <span className="ml-1">（Beta）</span>}
+                            {item.id === 'search_index' && <span className="ml-1">{moduleT('systemSlim.betaTag')}</span>}
                           </h4>
                           {/* 后台还在分析这一项：不是"不可用"，是"结论还没回来"，所以不打灰 */}
                           {item.analyzing && (
@@ -670,7 +678,7 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
                           )}
                         </div>
                         <p className="text-xs text-[var(--fg-secondary)] mt-0.5">{moduleT(`systemSlim.items.${item.id}.description`, { defaultValue: item.description })}</p>
-                        {item.status_text && (
+                        {item.statusText && (
                           <p className="text-[0.79rem] text-[var(--fg-muted)] mt-1">
                             {item.id === 'search_index' ? (
                               // 搜索索引的 itemStatus 键是固定文案；可操作时展示动态状态（服务 + 数据库大小），
@@ -683,14 +691,14 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
                                   )}
                                 </>
                               ) : (
-                                item.status_text
+                                item.statusText
                               )
                             ) : (
                               // 直接用后端文案。这里曾经套了一层带 defaultValue 的翻译调用，
                               // 但那个键真实存在，defaultValue 永远不生效 —— 于是五项全被替换成
                               // 同一句"操作已完成，请重新检测刷新当前状态"，后端给出的
                               // "DISM 未发现可回收组件"这类真实结论一律看不到。
-                              item.status_text
+                              item.statusText
                             )}
                           </p>
                         )}
@@ -710,7 +718,7 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
                               <span className="shrink-0 tabular-nums">
                                 {winsxsProgress.percent > 0
                                   ? `${winsxsProgress.percent}%`
-                                  : formatElapsed(winsxsProgress.elapsed_ms)}
+                                  : formatElapsed(winsxsProgress.elapsedMs)}
                               </span>
                             </div>
                             <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[var(--bg-hover)]">
@@ -724,12 +732,12 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
                         )}
 
                         {/* 执行进度：让用户看到阶段、百分比和已用时间 */}
-                        {isLoading && operationProgress && operationProgress.item_id === item.id && (
+                        {isLoading && operationProgress && operationProgress.itemId === item.id && (
                           <div className="mt-2 rounded-lg bg-emerald-500/10 px-3 py-2">
                             <div className="flex items-center justify-between gap-2 text-[0.79rem] text-emerald-700 dark:text-emerald-400">
                               <span className="truncate">{operationProgress.message}</span>
                               <span className="shrink-0 tabular-nums">
-                                {operationProgress.percent > 0 ? `${operationProgress.percent}%` : formatElapsed(operationProgress.elapsed_ms)}
+                                {operationProgress.percent > 0 ? `${operationProgress.percent}%` : formatElapsed(operationProgress.elapsedMs)}
                               </span>
                             </div>
                             <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[var(--bg-hover)]">
@@ -740,7 +748,7 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
                             </div>
                             <p className="mt-1.5 flex items-center gap-1 text-[0.71rem] text-[var(--fg-muted)]">
                               <ShieldAlert className="h-3 w-3 shrink-0 text-amber-500" />
-                              {moduleT('systemSlim.progressElapsed', { time: formatElapsed(operationProgress.elapsed_ms) })} · {moduleT('systemSlim.progressDoNotClose')}
+                              {moduleT('systemSlim.progressElapsed', { time: formatElapsed(operationProgress.elapsedMs) })} · {moduleT('systemSlim.progressDoNotClose')}
                             </p>
                           </div>
                         )}
@@ -779,7 +787,7 @@ export function SystemSlimModule({ isPageActive = true }: ModuleRenderProps) {
                                 {/*
                                   按钮文案必须随真实状态变化，因此按状态取多语言文案：
                                   休眠开启时显示"关闭休眠"，已关闭时显示"开启休眠"（此前一直静态显示"关闭休眠"）。
-                                  其余按后端 action_text 反查对应多语言键，查不到才退化为后端原文。
+                                  其余按后端 actionText 反查对应多语言键，查不到才退化为后端原文。
                                 */}
                                 {getActionLabel(item, moduleT)}
                               </span>

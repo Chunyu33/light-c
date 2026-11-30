@@ -110,6 +110,12 @@ pub struct DiskGrowthReport {
     pub decreased_count: usize,
     pub time_span: String,
     pub summary: String,
+    /// 全量口径的增/减绝对值合计：条目列表被截断展示后，
+    /// 这两个数字仍与 total_growth 保持同一口径，前端顶部“增加了/减少了”取自这里。
+    pub total_increased: i64,
+    pub total_decreased: i64,
+    /// 变化条目超过展示上限被截断时为 true，前端提示用户结果不完整。
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -214,18 +220,6 @@ where
     manager.save_scan_snapshot(&scan, file_records)?;
 
     let analyze_entries = build_analyze_entries(&scan.entries, &growth);
-    let increased_size = growth
-        .entries
-        .iter()
-        .filter(|entry| entry.diff > 0)
-        .map(|entry| entry.diff as u64)
-        .sum();
-    let decreased_size = growth
-        .entries
-        .iter()
-        .filter(|entry| entry.diff < 0)
-        .map(|entry| entry.diff.unsigned_abs())
-        .sum();
 
     Ok(DiskScanAndAnalyzeResponse {
         drive_letter: format!("{}:", drive_letter),
@@ -245,8 +239,10 @@ where
         analyze: DiskAnalyzeResult {
             entries: analyze_entries,
             changed_size: growth.total_growth.unsigned_abs(),
-            increased_size,
-            decreased_size,
+            // 增/减合计改取报告里的全量口径字段：条目列表被截断展示后，
+            // 截断后求和的数字会与 total_growth 对不上（review 发现的口径不一致）。
+            increased_size: growth.total_increased.unsigned_abs(),
+            decreased_size: growth.total_decreased.unsigned_abs(),
         },
         growth,
     })
@@ -592,9 +588,10 @@ pub fn compare_snapshots(
             .cmp(&left.diff.abs())
             .then_with(|| left.path.cmp(&right.path))
     });
-    entries.truncate(max_change_entries);
 
     let total_growth = current.total_size as i64 - previous.total_size as i64;
+    // 计数与增减合计都基于截断前的全量列表：之前在 truncate 之后统计，
+    // 条目超过展示上限时横幅数字偏小，“增加了/减少了”也与全量的 total_growth 对不上。
     let significant_count = entries
         .iter()
         .filter(|entry| entry.level == DiskGrowthLevel::Significant)
@@ -611,6 +608,19 @@ pub fn compare_snapshots(
         .iter()
         .filter(|entry| entry.level == DiskGrowthLevel::Decreased)
         .count();
+    let total_increased: i64 = entries
+        .iter()
+        .filter(|entry| entry.diff > 0)
+        .map(|entry| entry.diff)
+        .sum();
+    let total_decreased: i64 = entries
+        .iter()
+        .filter(|entry| entry.diff < 0)
+        .map(|entry| entry.diff.unsigned_abs() as i64)
+        .sum();
+
+    let truncated = entries.len() > max_change_entries;
+    entries.truncate(max_change_entries);
 
     DiskGrowthReport {
         summary: build_summary(
@@ -627,6 +637,9 @@ pub fn compare_snapshots(
         new_count,
         decreased_count,
         time_span: format!("{} -> {}", previous.date, current.date),
+        total_increased,
+        total_decreased,
+        truncated,
     }
 }
 
@@ -638,17 +651,23 @@ fn normalize_max_change_entries(value: Option<usize>) -> usize {
 
 fn normalize_growth_drive_letter(value: Option<&str>) -> Result<String, String> {
     let raw_value = value
-        .map(str::to_string)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
         .or_else(|| std::env::var("SystemDrive").ok())
         .unwrap_or_else(|| "C:".to_string());
-    let Some(letter) = raw_value
-        .chars()
-        .find(|character| character.is_ascii_alphabetic())
-    else {
-        return Err("无效的磁盘盘符".to_string());
-    };
+    // 只接受 "C" / "C:" / "C:\" / "C:/" 这类盘符表达式；
+    // 之前用“找第一个字母”的宽松写法，传 "/data" 之类路径会误取 d 当盘符。
+    let normalized = raw_value
+        .trim_end_matches(|character| character == '\\' || character == '/')
+        .to_string();
+    let bytes = normalized.as_bytes();
+    let is_drive_form = bytes.len() == 1 || (bytes.len() == 2 && bytes[1] == b':');
+    let is_letter = bytes.first().is_some_and(|byte| byte.is_ascii_alphabetic());
+    if !is_drive_form || !is_letter {
+        return Err(format!("无效的磁盘盘符: {}", raw_value));
+    }
     // 盘符在快照、扫描和摘要中统一为大写，避免 D / d / D: 产生多组数据。
-    Ok(letter.to_ascii_uppercase().to_string())
+    Ok((bytes[0] as char).to_ascii_uppercase().to_string())
 }
 
 fn first_scan_report(current: &DiskSnapshot, drive_label: &str) -> DiskGrowthReport {
@@ -664,6 +683,9 @@ fn first_scan_report(current: &DiskSnapshot, drive_label: &str) -> DiskGrowthRep
             "首次完成 {} 快照，已记录 {} 个文件。下次扫描后会展示空间新增和减少的目录。",
             drive_label, current.total_files_scanned
         ),
+        total_increased: 0,
+        total_decreased: 0,
+        truncated: false,
     }
 }
 
@@ -723,9 +745,9 @@ fn remove_redundant_parent_entries(entries: &mut Vec<DiskGrowthEntry>) {
 
     entries.retain(|entry| {
         // 只有父目录变化量与某个直接子目录完全一致时才折叠父级，避免多个子目录共同变化时误删有效汇总。
+        // （== 相等时符号必然一致，无需再比一次 signum。）
         !entry.details.iter().any(|detail| {
             detail.diff == entry.diff
-                && detail.diff.signum() == entry.diff.signum()
                 && diff_by_path.get(&detail.path).copied() == Some(detail.diff)
         })
     });
@@ -1080,5 +1102,89 @@ mod tests {
             node = parent;
         }
         assert_eq!(count_export_nodes(&[node]), 65);
+    }
+
+    fn snapshot_entry(path: &str, size: u64) -> DiskSnapshotEntry {
+        DiskSnapshotEntry {
+            path: path.to_string(),
+            size,
+            depth: 2,
+            modified: 0,
+        }
+    }
+
+    fn test_snapshot(paths: &[(&str, u64)]) -> DiskSnapshot {
+        DiskSnapshot {
+            timestamp: 0,
+            date: "2026-11-30 09:00:00".to_string(),
+            total_size: paths.iter().map(|(_, size)| size).sum(),
+            total_files_scanned: 0,
+            root_path: r"C:\".to_string(),
+            entries: paths
+                .iter()
+                .map(|(path, size)| snapshot_entry(path, *size))
+                .collect(),
+            file_entries: Vec::new(),
+            version: 2,
+        }
+    }
+
+    /// 计数与增减合计必须在截断前统计（全量口径）：之前在 truncate 之后统计，
+    /// 条目超上限时横幅数字偏小，“增加了/减少了”与 total_growth 对不上。
+    #[test]
+    fn compare_snapshots_counts_use_full_list_before_truncation() {
+        let gb: u64 = 1024 * 1024 * 1024;
+        let previous = test_snapshot(&[
+            ("c:/a1", 2 * gb),
+            ("c:/a2", 2 * gb),
+            ("c:/a3", 2 * gb),
+            ("c:/a4", 2 * gb),
+            ("c:/a5", 2 * gb),
+            ("c:/a6", 2 * gb),
+        ]);
+        let current = test_snapshot(&[
+            ("c:/a1", 4 * gb),
+            ("c:/a2", 4 * gb),
+            ("c:/a3", 4 * gb),
+            ("c:/a4", 2 * gb),
+            ("c:/a5", 2 * gb - 100 * 1024 * 1024),
+            ("c:/a6", 2 * gb - 100 * 1024 * 1024),
+        ]);
+
+        let report = compare_snapshots(&current, Some(&previous), 3, "C 盘");
+
+        assert!(report.truncated, "超过展示上限必须标记截断");
+        assert_eq!(report.entries.len(), 3);
+        assert_eq!(report.significant_count, 3, "显著增长计数应为全量口径");
+        assert_eq!(report.decreased_count, 2);
+        assert_eq!(report.total_increased, 6 * gb as i64, "三条各 +2GB");
+        assert_eq!(report.total_decreased, 200 * 1024 * 1024);
+        assert_eq!(
+            report.total_growth,
+            current.total_size as i64 - previous.total_size as i64
+        );
+    }
+
+    /// 首次扫描报告的口径字段：无历史快照时全零且不截断。
+    #[test]
+    fn first_scan_report_zero_counts() {
+        let current = test_snapshot(&[("c:/a1", 1024)]);
+        let report = first_scan_report(&current, "C 盘");
+        assert_eq!(report.total_growth, 0);
+        assert_eq!(report.total_increased, 0);
+        assert_eq!(report.total_decreased, 0);
+        assert!(!report.truncated);
+    }
+
+    /// 盘符解析只接受盘符表达式：路径式输入不能被误当成盘符。
+    #[test]
+    fn normalize_growth_drive_letter_rejects_paths() {
+        assert_eq!(normalize_growth_drive_letter(Some("d")).unwrap(), "D");
+        assert_eq!(normalize_growth_drive_letter(Some("e:")).unwrap(), "E");
+        assert_eq!(normalize_growth_drive_letter(Some("f:\\")).unwrap(), "F");
+        // 空输入与 None 等价：回落到 SystemDrive（本机为 C:），而不是报错
+        assert_eq!(normalize_growth_drive_letter(Some("")).unwrap(), "C");
+        assert!(normalize_growth_drive_letter(Some("/data")).is_err());
+        assert!(normalize_growth_drive_letter(Some("E:\\backup")).is_err());
     }
 }

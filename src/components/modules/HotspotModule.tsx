@@ -10,7 +10,7 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../../i18n';
 import { createPortal } from 'react-dom';
-import { Flame, FolderOpen, Clock, HardDrive, ChevronDown, ChevronRight, Search, ShieldAlert, Shield, Eye, Trash2 } from 'lucide-react';
+import { Flame, FolderOpen, Clock, HardDrive, ChevronDown, ChevronRight, Search, ShieldAlert, Shield, Eye, Info, Trash2 } from 'lucide-react';
 import { ScanTimingPopover, type TimingGroup } from '../ScanTimingPopover';
 import { AdminRequiredHint } from '../AdminRequiredHint';
 import { ModuleScanProgress } from '../ModuleScanProgress';
@@ -929,6 +929,16 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
             <div className="flex items-center gap-2 px-3 py-2 bg-[var(--notice-info-fill)] rounded-lg text-xs text-[var(--notice-info-text)]">
               <Eye className="w-4 h-4 flex-shrink-0" />
               <span>{moduleT('hotspot.deepScanReadOnly')}</span>
+            </div>
+          )}
+
+          {/* 降级引擎口径提示：MFT 不可用（非管理员/非 NTFS）时走 jwalk，
+              它只统计前几层文件。不加这条说明，用户拿降级结果和 MFT 结果
+              对比时会误以为是扫描出错 */}
+          {scanResult.is_full_scan && scanResult.backend === 'walkdir' && (
+            <div className="flex items-center gap-2 px-3 py-2 bg-[var(--notice-info-fill)] rounded-lg text-xs text-[var(--notice-info-text)]">
+              <Info className="w-4 h-4 flex-shrink-0" />
+              <span>{moduleT('hotspot.walkdirHint')}</span>
             </div>
           )}
 

@@ -36,13 +36,16 @@ impl PathCache {
 
     /// 检查路径是否存在（带缓存）
     pub fn exists(&mut self, path: &str) -> bool {
-        if let Some(&exists) = self.cache.get(path) {
+        // Windows 路径大小写不敏感：统一小写做 key，
+        // 同一文件的不同写法只 miss 一次
+        let key = path.to_lowercase();
+        if let Some(&exists) = self.cache.get(&key) {
             self.hits += 1;
             return exists;
         }
         self.misses += 1;
         let exists = Path::new(path).exists();
-        self.cache.insert(path.to_string(), exists);
+        self.cache.insert(key, exists);
         exists
     }
 
@@ -85,14 +88,12 @@ impl PathResolver {
     /// - `"C:\Program Files\App\app.exe",-123`
     /// - `C:\PROGRA~1\App\app.exe`
     ///
-    /// 返回 Option<(解析后的路径, 是否在系统目录)>
-    pub fn extract_and_resolve(&self, raw_command: &str) -> Option<(PathBuf, bool)> {
+    /// 系统目录判定不在这一步做：返回后统一走 is_definitely_safe_to_delete，
+    /// 它的匹配对任意系统盘符都成立（旧 is_system_path 硬编码 C: 已移除）。
+    pub fn extract_and_resolve(&self, raw_command: &str) -> Option<PathBuf> {
         let exe_path = self.extract_exe_path(raw_command)?;
         let resolved = self.expand_env_vars(&exe_path);
-        let path = PathBuf::from(&resolved);
-        let is_system = self.is_system_path(&resolved);
-
-        Some((path, is_system))
+        Some(PathBuf::from(resolved))
     }
 
     /// 从命令行字符串中提取可执行文件路径
@@ -156,27 +157,6 @@ impl PathResolver {
                 })
             })
             .to_string()
-    }
-
-    /// 检查路径是否在系统目录
-    pub fn is_system_path(&self, path: &str) -> bool {
-        let lower = path.to_lowercase();
-        let system_roots = [
-            "c:\\windows\\system32",
-            "c:\\windows\\syswow64",
-            "c:\\windows\\system",
-            "c:\\windows\\winsxs",
-            "c:\\windows\\servicing",
-            "c:\\windows\\assembly",
-        ];
-
-        for root in &system_roots {
-            if lower.starts_with(root) {
-                return true;
-            }
-        }
-
-        false
     }
 }
 
@@ -268,12 +248,12 @@ mod tests {
     fn test_path_resolver_basic() {
         let resolver = PathResolver::new();
 
-        let (path, _) = resolver
+        let path = resolver
             .extract_and_resolve(r#""C:\Program Files\App\app.exe" %1"#)
             .unwrap();
         assert_eq!(path, PathBuf::from(r"C:\Program Files\App\app.exe"));
 
-        let (path, _) = resolver.extract_and_resolve(r"C:\App\app.exe %1").unwrap();
+        let path = resolver.extract_and_resolve(r"C:\App\app.exe %1").unwrap();
         assert_eq!(path, PathBuf::from(r"C:\App\app.exe"));
     }
 
@@ -282,10 +262,8 @@ mod tests {
         let resolver = PathResolver::new();
         let result = resolver.extract_and_resolve(r"%SystemRoot%\system32\notepad.exe %1");
         assert!(result.is_some());
-        let (path, is_system) = result.unwrap();
-        let path_str = path.to_string_lossy().to_lowercase();
+        let path_str = result.unwrap().to_string_lossy().to_lowercase();
         assert!(path_str.contains("system32"));
-        assert!(is_system);
     }
 
     #[test]

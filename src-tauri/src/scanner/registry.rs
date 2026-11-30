@@ -16,7 +16,7 @@
 
 use chrono;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -36,6 +36,9 @@ pub struct RegistryScanResult {
     pub entries: Vec<RegistryEntry>,
     pub total_count: u32,
     pub scan_duration_ms: u64,
+    /// 残留条目超过展示上限时为 true：全量扫描已完成，仅返回截断后的列表，
+    /// 前端据此提示用户"清理后重新扫描可继续发现"，而不是让用户以为已经扫完。
+    pub truncated: bool,
 }
 
 /// 单个残留条目
@@ -49,6 +52,9 @@ pub struct RegistryEntry {
     pub associated_path: String,
     /// 人类可读的问题描述
     pub issue: String,
+    /// 同一关联 exe 注册的其他应用键路径：删除与备份必须一并处理，
+    /// 否则会出现"清了一个键、同 exe 的其余键仍残留"的假清理（review 发现）。
+    pub related_paths: Vec<String>,
 }
 
 /// 删除结果
@@ -58,11 +64,18 @@ pub struct RegistryDeleteResult {
     pub deleted_count: u32,
     pub failed_entries: Vec<String>,
     pub errors: Vec<String>,
+    /// 因权限不足（HKLM 级残留，os error 5）而失败的条目数：
+    /// 前端据此给出"需以管理员身份运行"的明确提示，而不是笼统的删除失败。
+    pub permission_denied_count: u32,
 }
 
 // ============================================================================
 // 扫描器
 // ============================================================================
+
+/// 结果展示上限：扫描始终全量完成（同 exe 的关联键也要收集完整），
+/// 仅返回列表在超过上限时截断并置 truncated=true。
+const MAX_DISPLAY_ENTRIES: usize = 200;
 
 /// 注册表残留扫描器
 ///
@@ -85,8 +98,10 @@ impl RegistryScanner {
     /// 执行扫描
     pub fn scan(&mut self) -> RegistryScanResult {
         let start_time = std::time::Instant::now();
-        let mut entries = Vec::new();
-        let mut seen_paths: HashSet<String> = HashSet::new(); // 按关联路径去重
+        let mut entries: Vec<RegistryEntry> = Vec::new();
+        // 按 exe 路径（小写）索引 entries：同一 exe 的多个应用键合并进同一条目，
+        // 保证备份与删除覆盖全部关联键
+        let mut seen_exes: HashMap<String, usize> = HashMap::new();
 
         log::info!("开始扫描注册表残留 (HKCR\\Applications)");
 
@@ -100,14 +115,14 @@ impl RegistryScanner {
                     entries: vec![],
                     total_count: 0,
                     scan_duration_ms: start_time.elapsed().as_millis() as u64,
+                    truncated: false,
                 };
             }
         };
 
+        // 全量枚举不中途停止：旧实现扫到 100 条就静默 break，
+        // 既漏掉后面的残留，用户也无法知道结果被截断。
         for app_name in apps_key.enum_keys().filter_map(|k| k.ok()) {
-            if entries.len() >= 100 {
-                break;
-            }
 
             // 读 shell\open\command 默认值（命令行字符串）
             let shell_path = format!(r"{}\shell\open\command", app_name);
@@ -116,7 +131,7 @@ impl RegistryScanner {
                     Ok(cmd) => self
                         .path_resolver
                         .extract_and_resolve(&cmd)
-                        .map(|(path, _)| path.to_string_lossy().to_string()),
+                        .map(|path| path.to_string_lossy().to_string()),
                     Err(_) => None,
                 },
                 Err(_) => None,
@@ -132,19 +147,13 @@ impl RegistryScanner {
                 continue;
             }
 
-            // 去重：同一个 exe 可能被多个应用名注册
-            let path_lower = exe_path.to_lowercase();
-            if seen_paths.contains(&path_lower) {
-                continue;
-            }
-            seen_paths.insert(path_lower);
+            merge_entry_for_exe(&mut entries, &mut seen_exes, app_name, exe_path);
+        }
 
-            entries.push(RegistryEntry {
-                path: format!(r"HKEY_CLASSES_ROOT\Applications\{}", app_name),
-                name: app_name,
-                associated_path: exe_path.clone(),
-                issue: format!("关联的可执行文件不存在: {}", exe_path),
-            });
+        // 超上限仅截断展示列表：条目数、truncated 一并交给前端提示
+        let truncated = entries.len() > MAX_DISPLAY_ENTRIES;
+        if truncated {
+            entries.truncate(MAX_DISPLAY_ENTRIES);
         }
 
         entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -168,6 +177,7 @@ impl RegistryScanner {
             entries,
             total_count,
             scan_duration_ms,
+            truncated,
         }
     }
 }
@@ -175,6 +185,31 @@ impl RegistryScanner {
 impl Default for RegistryScanner {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// 按 exe 路径合并条目：同一 exe 被多个应用名注册时，其余键路径记入
+/// related_paths（键名不允许含反斜杠，path 拼接无歧义），备份与删除一并处理。
+fn merge_entry_for_exe(
+    entries: &mut Vec<RegistryEntry>,
+    seen_exes: &mut HashMap<String, usize>,
+    app_name: String,
+    exe_path: String,
+) {
+    let key_path = format!(r"HKEY_CLASSES_ROOT\Applications\{}", app_name);
+    let exe_key = exe_path.to_lowercase();
+    match seen_exes.get(&exe_key) {
+        Some(&idx) => entries[idx].related_paths.push(key_path),
+        None => {
+            seen_exes.insert(exe_key, entries.len());
+            entries.push(RegistryEntry {
+                path: key_path,
+                name: app_name,
+                associated_path: exe_path.clone(),
+                issue: format!("关联的可执行文件不存在: {}", exe_path),
+                related_paths: Vec::new(),
+            });
+        }
     }
 }
 
@@ -213,7 +248,12 @@ impl RegistryBackup {
         writeln!(file).map_err(|e| format!("写入备份文件失败: {}", e))?;
 
         for entry in entries {
-            Self::export_key_via_reg_exe(&mut file, entry)?;
+            // 主键与同 exe 的关联键逐个导出：备份必须覆盖全部待删键，
+            // 否则删除 related_paths 后这些键无法恢复
+            Self::export_key_via_reg_exe(&mut file, &entry.path, &entry.associated_path)?;
+            for related in &entry.related_paths {
+                Self::export_key_via_reg_exe(&mut file, related, &entry.associated_path)?;
+            }
         }
 
         file.flush()
@@ -224,11 +264,26 @@ impl RegistryBackup {
     }
 
     /// 使用 reg.exe export 导出完整注册表键
-    fn export_key_via_reg_exe(file: &mut File, entry: &RegistryEntry) -> Result<(), String> {
+    ///
+    /// `associated_path` 仅用于导出失败回退时记录注释：没有 exe 路径，
+    /// 用户无法凭空重建这条关联，至少留下手动重建的线索。
+    fn export_key_via_reg_exe(
+        file: &mut File,
+        key_path: &str,
+        associated_path: &str,
+    ) -> Result<(), String> {
         let temp_dir = std::env::temp_dir();
-        let temp_file = temp_dir.join(format!("lightc_temp_export_{}.reg", std::process::id()));
+        // 文件名带纳秒时间戳：同一实例内并发删除任务共用进程号，
+        // 固定文件名会互相覆盖备份内容（review 发现的竞态）。
+        let temp_file = temp_dir.join(format!(
+            "lightc_temp_export_{}_{}.reg",
+            std::process::id(),
+            chrono::Utc::now()
+                .timestamp_nanos_opt()
+                .unwrap_or_default()
+        ));
 
-        let reg_subpath = Self::to_reg_exe_format(&entry.path)?;
+        let reg_subpath = Self::to_reg_exe_format(key_path)?;
 
         let output = Command::new("reg")
             .args(["export", &reg_subpath, &temp_file.to_string_lossy(), "/y"])
@@ -237,16 +292,20 @@ impl RegistryBackup {
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            // 回退：手动记录路径头
+            // 回退：手动记录路径头与关联 exe，保证用户至少能手动重建该键
             writeln!(
                 file,
                 "; [回退] reg export 失败: {}. 手动记录路径",
                 stderr.trim()
             )
             .map_err(|e| format!("写入备份注释失败: {}", e))?;
-            writeln!(file, "[{}]", entry.path).map_err(|e| format!("写入备份路径失败: {}", e))?;
-            writeln!(file, "; 此条目备份失败，请手动检查: {}", entry.issue)
-                .map_err(|e| format!("写入备份注释失败: {}", e))?;
+            writeln!(file, "[{}]", key_path).map_err(|e| format!("写入备份路径失败: {}", e))?;
+            writeln!(
+                file,
+                "; 此条目备份失败，关联程序路径: {}；可手动重建 shell\\open\\command 默认值指向该路径",
+                associated_path
+            )
+            .map_err(|e| format!("写入备份注释失败: {}", e))?;
             writeln!(file).map_err(|e| format!("写入备份失败: {}", e))?;
             return Ok(());
         }
@@ -301,40 +360,99 @@ impl RegistryBackup {
 // 删除
 // ============================================================================
 
-/// 删除单个注册表条目（删除整个子键）
+/// 批量删除结果摘要：与 RegistryDeleteResult 字段一一对应，
+/// 由 command 层包成完整结果返回。
+pub struct RegistryBatchDeleteOutcome {
+    pub deleted_count: u32,
+    pub failed_entries: Vec<String>,
+    pub errors: Vec<String>,
+    pub permission_denied_count: u32,
+}
+
+/// 批量删除注册表条目（含同 exe 关联键）。调用前必须已完成备份。
 ///
-/// 调用前必须通过 RegistryBackup::export_backup 创建备份。
-pub fn delete_registry_entry(entry: &RegistryEntry) -> Result<(), String> {
-    let (root_key, subpath) = parse_registry_path_components(&entry.path)?;
-    let (parent_path, child_name) = split_last_component(subpath)?;
+/// 父键 HKCR\Applications 只打开一次循环复用；权限不足（os error 5，
+/// 多为 HKLM 级残留经 HKCR 删除）单独计数，让前端能给出明确的
+/// "需要管理员"提示，而不是笼统的删除失败。
+pub fn delete_registry_entries_batch(entries: &[RegistryEntry]) -> RegistryBatchDeleteOutcome {
+    let mut outcome = RegistryBatchDeleteOutcome {
+        deleted_count: 0,
+        failed_entries: Vec::new(),
+        errors: Vec::new(),
+        permission_denied_count: 0,
+    };
 
-    let parent_key = root_key
-        .open_subkey_with_flags(parent_path, KEY_WRITE)
-        .map_err(|e| format!("打开父键失败: {}", e))?;
+    let parent_key = match RegKey::predef(HKEY_CLASSES_ROOT)
+        .open_subkey_with_flags("Applications", KEY_WRITE)
+    {
+        Ok(k) => k,
+        Err(e) => {
+            // 父键都打不开（极罕见）：全部条目按失败处理，避免静默丢条目
+            for entry in entries {
+                outcome.failed_entries.push(entry.path.clone());
+                outcome
+                    .errors
+                    .push(format!("打开 HKCR\\Applications 失败: {}", e));
+            }
+            return outcome;
+        }
+    };
 
-    parent_key
-        .delete_subkey_all(child_name)
-        .map_err(|e| format!("删除注册表键失败: {}", e))?;
+    for entry in entries {
+        match delete_entry_keys(&parent_key, entry) {
+            Ok(()) => outcome.deleted_count += 1,
+            Err((key_path, e)) => {
+                outcome.failed_entries.push(entry.path.clone());
+                if is_access_denied(&e) {
+                    outcome.permission_denied_count += 1;
+                }
+                outcome
+                    .errors
+                    .push(format!("删除 {} 失败: {}", key_path, e));
+            }
+        }
+    }
 
-    log::info!("已删除注册表键: {}", entry.path);
+    outcome
+}
+
+/// 删除条目的主键与全部同 exe 关联键；任意一个失败都算该条目失败，
+/// 已删成功的键保留删除状态（完整备份可整体恢复）。
+fn delete_entry_keys(
+    parent_key: &RegKey,
+    entry: &RegistryEntry,
+) -> Result<(), (String, std::io::Error)> {
+    for key_path in std::iter::once(&entry.path).chain(entry.related_paths.iter()) {
+        let child_name = application_key_name(key_path).map_err(|reason| {
+            // 兼容旧版 Rust 工具链：不用 1.74+ 才有的 io::Error::other
+            (
+                key_path.clone(),
+                std::io::Error::new(std::io::ErrorKind::Other, reason),
+            )
+        })?;
+        parent_key
+            .delete_subkey_all(child_name)
+            .map_err(|e| (key_path.clone(), e))?;
+    }
     Ok(())
 }
 
-fn parse_registry_path_components(path: &str) -> Result<(RegKey, &str), String> {
-    if let Some(subpath) = path.strip_prefix("HKEY_CURRENT_USER\\") {
-        Ok((RegKey::predef(HKEY_CURRENT_USER), subpath))
-    } else if let Some(subpath) = path.strip_prefix("HKEY_LOCAL_MACHINE\\") {
-        Ok((RegKey::predef(HKEY_LOCAL_MACHINE), subpath))
-    } else if let Some(subpath) = path.strip_prefix("HKEY_CLASSES_ROOT\\") {
-        Ok((RegKey::predef(HKEY_CLASSES_ROOT), subpath))
-    } else {
-        Err(format!("无法解析注册表路径: {}", path))
+/// 从 HKEY_CLASSES_ROOT\Applications\{name} 取子键名。
+/// 防御式校验：路径必须在本模块扫描范围内，且键名不允许含反斜杠，
+/// 防止把非法路径交给已打开的父键越级删除。
+fn application_key_name(key_path: &str) -> Result<&str, String> {
+    let rest = key_path
+        .strip_prefix(r"HKEY_CLASSES_ROOT\Applications\")
+        .ok_or_else(|| format!("路径不在 HKCR\\Applications 下: {}", key_path))?;
+    if rest.is_empty() || rest.contains('\\') {
+        return Err(format!("非法的应用键路径: {}", key_path));
     }
+    Ok(rest)
 }
 
-fn split_last_component(path: &str) -> Result<(&str, &str), String> {
-    path.rsplit_once('\\')
-        .ok_or_else(|| format!("无法分割路径: {}", path))
+/// 判断是否权限不足（ERROR_ACCESS_DENIED, os error 5）。
+fn is_access_denied(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(5)
 }
 
 /// 解码 reg.exe 导出的 .reg 文件内容
@@ -408,5 +526,59 @@ mod tests {
             r"C:\Program Files\SomeApp\svchost.exe",
             &mut cache
         ));
+    }
+
+    /// 同一 exe 的多个应用键应合并进同一条目的 related_paths，
+    /// 保证备份与删除覆盖全部关联键（review 发现的假清理问题）。
+    #[test]
+    fn test_merge_entry_for_exe_groups_related_keys() {
+        let mut entries = Vec::new();
+        let mut seen = HashMap::new();
+
+        merge_entry_for_exe(
+            &mut entries,
+            &mut seen,
+            "app-a.exe".to_string(),
+            r"C:\Gone\tool.exe".to_string(),
+        );
+        merge_entry_for_exe(
+            &mut entries,
+            &mut seen,
+            "app-b.exe".to_string(),
+            r"C:\Gone\tool.exe".to_string(),
+        );
+        merge_entry_for_exe(
+            &mut entries,
+            &mut seen,
+            "other.exe".to_string(),
+            r"C:\Gone\other.exe".to_string(),
+        );
+
+        assert_eq!(entries.len(), 2, "同 exe 两条应合并为一条");
+        assert_eq!(entries[0].name, "app-a.exe");
+        assert_eq!(
+            entries[0].related_paths,
+            vec![r"HKEY_CLASSES_ROOT\Applications\app-b.exe".to_string()]
+        );
+        assert!(entries[1].related_paths.is_empty());
+    }
+
+    /// 删除前防御式校验：仅接受本模块扫描产出的 Applications 键路径。
+    #[test]
+    fn test_application_key_name_validation() {
+        assert_eq!(
+            application_key_name(r"HKEY_CLASSES_ROOT\Applications\notepad.exe").unwrap(),
+            "notepad.exe"
+        );
+        assert!(application_key_name(r"HKEY_LOCAL_MACHINE\SOFTWARE\x").is_err());
+        assert!(application_key_name(r"HKEY_CLASSES_ROOT\Applications\a\b").is_err());
+        assert!(application_key_name(r"HKEY_CLASSES_ROOT\Applications\").is_err());
+    }
+
+    /// 权限不足（HKLM 级残留）单独计数的前提是能准确识别 os error 5。
+    #[test]
+    fn test_is_access_denied() {
+        assert!(is_access_denied(&std::io::Error::from_raw_os_error(5)));
+        assert!(!is_access_denied(&std::io::Error::from_raw_os_error(2)));
     }
 }

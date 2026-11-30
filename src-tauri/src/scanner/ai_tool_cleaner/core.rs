@@ -24,6 +24,10 @@ const CLEANABLE_DIR_NAMES: &[&str] = &[
     "Code Cache",
     "logs",
     "Crashpad",
+    // CLI 风格的目录名：Codex 官方日志目录是单数 `log`（与 `logs` 并列收）；
+    // 崩溃报告是可再生的诊断产物，Node CLI 常用小写蛇形命名。
+    "log",
+    "crash-reports",
     // 下面三个是 VS Code 套壳客户端（Cursor / Trae / Devin / Windsurf）共有的缓存目录，
     // 删掉只会让下次启动时重新生成，不影响已装的扩展和设置：
     // - CachedData             V8 编译快照，体积最大（Devin 上 105MB）
@@ -115,7 +119,12 @@ impl AiToolScanner {
         for spec in build_specs(&self.appdata, &self.local_appdata, &self.user_profile) {
             let mut entries = Vec::new();
             for root in &spec.roots {
-                self.collect_cleanable_children(root, spec.extra_cleanable_names, &mut entries);
+                self.collect_cleanable_children(
+                    root,
+                    spec.extra_cleanable_names,
+                    spec.extra_cleanable_prefixes,
+                    &mut entries,
+                );
             }
             if entries.is_empty() {
                 continue;
@@ -154,12 +163,13 @@ impl AiToolScanner {
         &self,
         root: &Path,
         extra_names: &[&str],
+        extra_cleanable_prefixes: &[&str],
         entries: &mut Vec<AiCacheEntry>,
     ) {
         if !root.is_dir() {
             return;
         }
-        self.walk_for_caches(root, 0, extra_names, entries);
+        self.walk_for_caches(root, 0, extra_names, extra_cleanable_prefixes, entries);
     }
 
     /// 递归找白名单目录，最多 MAX_SCAN_DEPTH 层。
@@ -171,6 +181,7 @@ impl AiToolScanner {
         dir: &Path,
         depth: usize,
         extra_names: &[&str],
+        extra_cleanable_prefixes: &[&str],
         entries: &mut Vec<AiCacheEntry>,
     ) {
         if depth > MAX_SCAN_DEPTH {
@@ -211,7 +222,7 @@ impl AiToolScanner {
             if name == "extensions" || name == "node_modules" {
                 continue;
             }
-            if is_cleanable_name(&name, extra_names) {
+            if is_cleanable_name(&name, extra_names, extra_cleanable_prefixes) {
                 let (size, file_count) = Self::measure_dir(&child.path());
                 if file_count > 0 {
                     entries.push(AiCacheEntry {
@@ -223,7 +234,13 @@ impl AiToolScanner {
                 }
                 continue;
             }
-            self.walk_for_caches(&child.path(), depth + 1, extra_names, entries);
+            self.walk_for_caches(
+                &child.path(),
+                depth + 1,
+                extra_names,
+                extra_cleanable_prefixes,
+                entries,
+            );
         }
     }
 
@@ -249,7 +266,8 @@ impl AiToolScanner {
         build_specs(&self.appdata, &self.local_appdata, &self.user_profile)
             .iter()
             .any(|spec| {
-                if !is_cleanable_name(name, spec.extra_cleanable_names) {
+                if !is_cleanable_name(name, spec.extra_cleanable_names, spec.extra_cleanable_prefixes)
+                {
                     return false;
                 }
                 spec.roots.iter().any(|root| {
@@ -344,9 +362,16 @@ impl AiToolScanner {
     }
 }
 
-/// 目录名是否可清理：全局白名单，或这个工具额外授权的名字。
-fn is_cleanable_name(name: &str, extra_names: &[&str]) -> bool {
-    CLEANABLE_DIR_NAMES.contains(&name) || extra_names.contains(&name)
+/// 目录名是否可清理：全局白名单，或这个工具额外授权的名字 / 名字前缀。
+///
+/// 前缀规则只用于带随机后缀的升级残留（见 tools.rs），授权范围与名字规则一样按工具隔离；
+/// 删除校验也走这里，保证“扫得到 = 删得掉”，不会出现两套判断。
+fn is_cleanable_name(name: &str, extra_names: &[&str], extra_cleanable_prefixes: &[&str]) -> bool {
+    CLEANABLE_DIR_NAMES.contains(&name)
+        || extra_names.contains(&name)
+        || extra_cleanable_prefixes
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 /// 忽略大小写地判断 `path` 是否位于 `root` 之下。

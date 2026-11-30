@@ -35,44 +35,35 @@ pub async fn delete_registry_entries(
 ) -> Result<RegistryDeleteResult, String> {
     info!("开始删除 {} 个注册表条目...", entries.len());
 
-    let backup_dir = RegistryBackup::get_backup_dir();
-    let backup_path = RegistryBackup::export_backup(&entries, &backup_dir)
-        .map_err(|e| format!("创建备份失败: {}", e))?;
-
-    info!("注册表备份已保存到: {:?}", backup_path);
-
+    // 备份（逐键调 reg.exe，秒级 IO）与删除全部放进阻塞线程池：
+    // 之前备份在 async runtime worker 上同步执行，条目多时会卡住 runtime。
     let result = tokio::task::spawn_blocking(move || {
-        let mut deleted_count = 0u32;
-        let mut failed_entries = Vec::new();
-        let mut errors = Vec::new();
+        let backup_dir = RegistryBackup::get_backup_dir();
+        // 备份失败绝不开始删除：可恢复性是这个模块的安全底线。
+        let backup_path = RegistryBackup::export_backup(&entries, &backup_dir)
+            .map_err(|e| format!("创建备份失败: {}", e))?;
 
-        for entry in entries {
-            match crate::scanner::delete_registry_entry(&entry) {
-                Ok(_) => {
-                    deleted_count += 1;
-                }
-                Err(e) => {
-                    failed_entries.push(entry.path.clone());
-                    errors.push(e);
-                }
-            }
-        }
+        info!("注册表备份已保存到: {:?}", backup_path);
 
-        RegistryDeleteResult {
+        let outcome = crate::scanner::delete_registry_entries_batch(&entries);
+
+        info!(
+            "注册表删除完成: 成功 {}, 失败 {}（其中权限不足 {}）",
+            outcome.deleted_count,
+            outcome.failed_entries.len(),
+            outcome.permission_denied_count
+        );
+
+        Ok::<RegistryDeleteResult, String>(RegistryDeleteResult {
             backup_path: backup_path.to_string_lossy().to_string(),
-            deleted_count,
-            failed_entries,
-            errors,
-        }
+            deleted_count: outcome.deleted_count,
+            failed_entries: outcome.failed_entries,
+            errors: outcome.errors,
+            permission_denied_count: outcome.permission_denied_count,
+        })
     })
     .await
-    .map_err(|e| format!("删除任务失败: {}", e))?;
-
-    info!(
-        "注册表删除完成: 成功 {}, 失败 {}",
-        result.deleted_count,
-        result.failed_entries.len()
-    );
+    .map_err(|e| format!("删除任务失败: {}", e))??;
 
     Ok(result)
 }

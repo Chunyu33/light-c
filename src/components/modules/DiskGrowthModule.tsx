@@ -1217,6 +1217,14 @@ export function DiskGrowthModule({ isPageActive = true }: ModuleRenderProps) {
           <SummaryCards scanSummary={scanSummary} growthReport={growthReport} driveLabel={driveDisplayName(scanSummary.drive_letter)} />
           <DiagnosticBanner report={growthReport} />
 
+          {/* 变化条目超过展示上限时明确告知：计数已是全量口径，但列表只显示前 N 条 */}
+          {growthReport.truncated && (
+            <div className="flex items-start gap-3 px-4 py-3 rounded-xl bg-amber-500/10 text-[0.93rem] text-amber-700 dark:text-amber-400">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{moduleT('diskGrowth.truncatedHint', { count: growthReport.entries.length })}</span>
+            </div>
+          )}
+
           <div className="flex items-center justify-between">
             <p className="text-[0.93rem] text-[var(--text-muted)]">{moduleT('diskGrowth.resultCount', { count: entries.length })}</p>
             <div className="flex items-center gap-3">

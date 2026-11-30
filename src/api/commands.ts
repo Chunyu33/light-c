@@ -273,20 +273,20 @@ export interface SlimItemStatus {
   name: string;
   description: string;
   warning: string;
-  status_text: string;
+  statusText: string;
   enabled: boolean;
   size: number;
   actionable: boolean;
-  action_text: string;
+  actionText: string;
   /** 该项仍在后台分析（目前只有 WinSxS 两项会为 true），分析结束后由事件补推 */
   analyzing: boolean;
 }
 
 /** 绯荤粺鐦﹁韩鐘舵€佹眹鎬?*/
 export interface SystemSlimStatus {
-  is_admin: boolean;
+  isAdmin: boolean;
   items: SlimItemStatus[];
-  total_reclaimable: number;
+  totalReclaimable: number;
 }
 
 /**
@@ -317,7 +317,7 @@ export async function getSystemSlimStatus(forceRefresh = false): Promise<SystemS
  */
 export interface SlimOperationProgress {
   /** 操作项 id（hibernation / winsxs / winsxs_resetbase）。 */
-  item_id: string;
+  itemId: string;
   /** 阶段：preparing / running / waiting / done / error。 */
   phase: string;
   /** 面向用户的阶段说明。 */
@@ -327,7 +327,7 @@ export interface SlimOperationProgress {
   /** running / done / error。 */
   status: 'running' | 'done' | 'error';
   /** 已用时间（毫秒）。 */
-  elapsed_ms: number;
+  elapsedMs: number;
 }
 
 /**
@@ -708,6 +708,8 @@ export interface RegistryScanResult {
   entries: RegistryEntry[];
   total_count: number;
   scan_duration_ms: number;
+  /** 条目超过展示上限时为 true：全量已扫描，仅展示截断后的列表 */
+  truncated: boolean;
 }
 
 /** 鍗曚釜娉ㄥ唽琛ㄦ潯鐩?*/
@@ -720,6 +722,8 @@ export interface RegistryEntry {
   associated_path: string;
   /** 闂鎻忚堪 */
   issue: string;
+  /** 同一关联 exe 注册的其他应用键路径，删除与备份时一并处理 */
+  related_paths: string[];
 }
 
 /** 娉ㄥ唽琛ㄥ垹闄ょ粨鏋?*/
@@ -728,6 +732,8 @@ export interface RegistryDeleteResult {
   deleted_count: number;
   failed_entries: string[];
   errors: string[];
+  /** 因权限不足（HKLM 级残留，需管理员）而失败的条目数 */
+  permission_denied_count: number;
 }
 
 /**
@@ -1153,6 +1159,8 @@ export interface HotspotScanResult {
   scanned_total_size: number;
   /** 鏄惁涓烘繁搴︽壂鎻忔ā寮?*/
   is_full_scan: boolean;
+  /** 实际使用的引擎：mft / walkdir。深度扫描降级时前端据此提示口径差异 */
+  backend?: string;
 }
 
 /**
@@ -1488,6 +1496,12 @@ export interface DiskGrowthReport {
   new_count: number;
   /** 减少目录数量 */
   decreased_count: number;
+  /** 全量口径的增加绝对值合计：条目列表被截断展示后仍与 total_growth 同一口径 */
+  total_increased: number;
+  /** 全量口径的减少绝对值合计 */
+  total_decreased: number;
+  /** 变化条目超过展示上限被截断时为 true，界面据此提示结果不完整 */
+  truncated: boolean;
   /** 两次快照的时间跨度 */
   time_span: string;
   /** 用户可读的变化摘要 */

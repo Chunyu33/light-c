@@ -156,6 +156,22 @@ where
             model_extension_threshold(&entry.name).map(|min_size| (entry.mft_id, min_size))
         })
         .collect::<HashMap<_, _>>();
+
+    // 分片命名（base-NNNNN-of-TTTTT）是强证据：分片组里只要确认了一个成员，
+    // 缺失的小体积分片要按目录补齐，不能因为尾片小于扩展名阈值而被漏算（issue #112）。
+    // 这里不限体积先收一份 id，路径重建用并集。
+    let shard_candidate_ids: HashSet<_> = entries
+        .iter()
+        .filter(|entry| !entry.is_dir)
+        .filter(|entry| parse_model_shard(&entry.name).is_some())
+        .map(|entry| entry.mft_id)
+        .collect();
+
+    let rebuild_ids: HashSet<_> = candidate_min_sizes
+        .keys()
+        .copied()
+        .chain(shard_candidate_ids.iter().copied())
+        .collect();
     finish_mft_phase(
         phase_durations,
         "mftFilter",
@@ -163,7 +179,7 @@ where
         phase_started_at,
     );
 
-    if candidate_min_sizes.is_empty() {
+    if rebuild_ids.is_empty() {
         return Ok(Vec::new());
     }
 
@@ -176,7 +192,7 @@ where
         "mftPaths",
         &format!("正在重建 {} 盘模型路径", drive_letter),
     );
-    let candidate_ids = candidate_min_sizes.keys().copied().collect::<HashSet<_>>();
+    let candidate_ids = rebuild_ids;
     let paths = mft_core::rebuild_paths_for_records(&entries, drive_letter, &candidate_ids);
     finish_mft_phase(
         phase_durations,
@@ -208,6 +224,19 @@ where
     // 覆盖路径的规范化只做一次：原先每个候选都要对每个覆盖根 canonicalize 一遍
     // （canonicalize 在 Windows 上要打开文件句柄），候选上千时是几十万次多余的文件系统调用。
     let covered_keys = covered_root_keys(covered_roots);
+
+    // 分片候选路径：不限体积的分片命名文件，供确认分片组后补齐缺失分片。
+    let shard_candidate_paths: Vec<(PathBuf, String)> = shard_candidate_ids
+        .iter()
+        .filter_map(|mft_id| paths.get(mft_id))
+        .map(|raw| PathBuf::from(raw.as_str()))
+        .filter(|path| !should_skip_path(path))
+        .filter(|path| covered_source_for_key(&normalize_path_key(path), &covered_keys).is_none())
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?.to_string();
+            Some((path, name))
+        })
+        .collect();
 
     let resolved: Vec<(PathBuf, u64, String)> = candidate_min_sizes
         .into_iter()
@@ -253,6 +282,11 @@ where
             ))
         })
         .collect();
+
+    // 分片组补齐：确认了部分分片的组，把缺失的小分片按目录补进来，
+    // 避免尾片因体积小于扩展名阈值被漏计（issue #112 的 8 MiB 尾片）。
+    let mut models = models;
+    models.extend(complete_shard_siblings(&models, &shard_candidate_paths));
     finish_mft_phase(
         phase_durations,
         "mftMetadata",
@@ -354,6 +388,13 @@ fn infer_source_name(
     }
 
     let lower_path = path.to_string_lossy().to_ascii_lowercase();
+    if lower_path.contains("\\comfyui\\") {
+        return "ComfyUI".to_string();
+    }
+
+    // diffusion 目录名（checkpoints/loras/vae 等）只是"模型语义"，不是归属证据：
+    // 真正装了 ComfyUI 的用户，其模型根已被配置层覆盖，归属由 covered_source 决定，
+    // 走不到这里；能走到这里说明本机没检测到 ComfyUI，按目录名硬归只会制造错误归属。
     if lower_path.contains("\\diffusion_models\\")
         || lower_path.contains("\\checkpoints\\")
         || lower_path.contains("\\loras\\")
@@ -361,7 +402,7 @@ fn infer_source_name(
         || lower_path.contains("\\controlnet\\")
         || lower_path.contains("\\vae\\")
     {
-        return "ComfyUI".to_string();
+        return "未归类".to_string();
     }
 
     if lower_path.contains("\\hub\\models--") || lower_path.contains("\\huggingface\\") {
@@ -435,7 +476,12 @@ fn requires_ai_context_for_mft(path: &Path) -> bool {
         return false;
     };
 
-    matches!(extension.to_ascii_lowercase().as_str(), "bin" | "dlc")
+    // .plan 是 TensorRT 引擎格式，但普通软件同样会用 .plan 命名文档（issue #112：
+    // 105 MiB 的 release-notes.plan 被计入模型），必须结合目录/命名语义确认。
+    matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "bin" | "dlc" | "plan"
+    )
 }
 
 fn has_ai_model_context(path: &Path) -> bool {
@@ -505,6 +551,115 @@ fn has_ai_model_context(path: &Path) -> bool {
     ]
     .iter()
     .any(|hint| file_name.contains(hint))
+}
+
+/// 解析分片命名：`<base>-NNNNN-of-TTTTT.<ext>` → (base, 序号, 总数, 小写扩展名)。
+///
+/// 只认高置信权重格式的分片（gguf/ggml/safetensors）；总数 < 2、序号非法或超出
+/// 总数都返回 None —— 单文件模型名字里恰好带 "-of-" 时不会被当成分片。
+fn parse_model_shard(file_name: &str) -> Option<(String, u64, u64, String)> {
+    let (stem, extension) = file_name.rsplit_once('.')?;
+    if !matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "gguf" | "ggml" | "safetensors"
+    ) {
+        return None;
+    }
+
+    // 取最后一次出现的 "-of-"：base 名里再带 "-of-"（如 wonder-of-foo-00001-of-00002）也能正确解析
+    let separator = stem.rfind("-of-")?;
+    let index_part = &stem[..separator];
+    let total_part = &stem[separator + 4..];
+    let dash = index_part.rfind('-')?;
+    let index_digits = &index_part[dash + 1..];
+    if index_digits.is_empty() || !index_digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    if total_part.is_empty() || !total_part.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+
+    let index: u64 = index_digits.parse().ok()?;
+    let total: u64 = total_part.parse().ok()?;
+    if total < 2 || index == 0 || index > total {
+        return None;
+    }
+
+    Some((
+        index_part[..dash].to_ascii_lowercase(),
+        index,
+        total,
+        extension.to_ascii_lowercase(),
+    ))
+}
+
+/// 按分片组补齐缺失的分片。
+///
+/// 已确认的分片（体积过阈值的）按「父目录 + base + 扩展名 + 总数」分组；
+/// 同组内缺失的序号到同目录的分片候选里找，stat 通过（存在且 size>0）才补入。
+/// 返回值带上组内已确认成员的来源名 —— 同目录同一组分片归属必然一致。
+fn complete_shard_siblings(
+    confirmed: &[(String, ModelItem)],
+    shard_candidates: &[(PathBuf, String)],
+) -> Vec<(String, ModelItem)> {
+    use std::collections::BTreeSet;
+
+    let confirmed_paths: HashSet<&Path> = confirmed.iter().map(|(_, model)| model.path.as_path()).collect();
+
+    let mut groups: HashMap<(PathBuf, String, String, u64), (BTreeSet<u64>, &str)> = HashMap::new();
+    for (source_name, model) in confirmed {
+        let Some((base, index, total, extension)) = parse_model_shard(&model.name) else {
+            continue;
+        };
+        let Some(parent) = model.path.parent() else {
+            continue;
+        };
+        let group = groups
+            .entry((parent.to_path_buf(), base, extension, total))
+            .or_default();
+        group.0.insert(index);
+        // 来源名随确认成员记录：同目录同组，归属一致
+        group.1 = source_name.as_str();
+    }
+    if groups.is_empty() {
+        return Vec::new();
+    }
+
+    let mut completed = Vec::new();
+    for (path, file_name) in shard_candidates {
+        if confirmed_paths.contains(path.as_path()) {
+            continue;
+        }
+        let Some((base, index, total, extension)) = parse_model_shard(file_name) else {
+            continue;
+        };
+        let Some(parent) = path.parent() else {
+            continue;
+        };
+        let Some((indexes, source_name)) =
+            groups.get(&(parent.to_path_buf(), base.clone(), extension.clone(), total))
+        else {
+            continue;
+        };
+        if indexes.contains(&index) {
+            continue;
+        }
+        let Ok(metadata) = path.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() || metadata.len() == 0 {
+            continue;
+        }
+        completed.push((
+            (*source_name).to_string(),
+            ModelItem {
+                name: file_name.clone(),
+                size: metadata.len(),
+                path: path.clone(),
+            },
+        ));
+    }
+    completed
 }
 
 fn common_parent_path(models: &[ModelItem]) -> Option<PathBuf> {
@@ -595,5 +750,98 @@ mod tests {
         assert!(is_plausible_mft_model_candidate(Path::new(
             r"D:\ml\models\vision\model_quantized.dlc"
         )));
+    }
+
+    /// issue #112：普通 .plan 文档（如 release-notes.plan）不能凭扩展名直接计入模型。
+    #[test]
+    fn plan_files_require_ai_context() {
+        assert!(!is_plausible_mft_model_candidate(Path::new(
+            r"C:\LightC-Pilot\Strata\Documents\release-notes.plan"
+        )));
+        assert!(is_plausible_mft_model_candidate(Path::new(
+            r"D:\trt\models\encoder.plan"
+        )));
+    }
+
+    /// issue #112：checkpoints 等目录名只是模型语义，不再硬归 ComfyUI；
+    /// 只有路径本身含 \comfyui\ 才归 ComfyUI。
+    #[test]
+    fn diffusion_directory_names_no_longer_claim_comfyui() {
+        let path = Path::new(r"C:\LightC-Pilot\Strata\checkpoints\strata-local.gguf");
+        assert_eq!(
+            infer_source_name(path, &normalize_path_key(path), &[]),
+            "未归类"
+        );
+
+        let comfy_path = Path::new(r"D:\ai\ComfyUI\models\checkpoints\sd.gguf");
+        assert_eq!(
+            infer_source_name(comfy_path, &normalize_path_key(comfy_path), &[]),
+            "ComfyUI"
+        );
+    }
+
+    /// issue #112：分片命名解析的正反例。
+    #[test]
+    fn parses_model_shard_names() {
+        assert_eq!(
+            parse_model_shard("strata-00001-of-00003.gguf"),
+            Some(("strata".to_string(), 1, 3, "gguf".to_string()))
+        );
+        assert_eq!(
+            parse_model_shard("wonder-of-foo-00002-of-00002.safetensors"),
+            Some(("wonder-of-foo".to_string(), 2, 2, "safetensors".to_string()))
+        );
+        assert!(parse_model_shard("qwen.gguf").is_none(), "非分片命名不算分片");
+        assert!(parse_model_shard("x-00001-of-00001.gguf").is_none(), "单文件不算分片");
+        assert!(parse_model_shard("x-00002-of-00003.txt").is_none(), "低置信扩展名不参与");
+        assert!(parse_model_shard("x-00004-of-00003.gguf").is_none(), "序号越界不算分片");
+    }
+
+    /// issue #112：分片组里缺失的小体积分片要按目录补齐，来源名与组内成员一致。
+    #[test]
+    fn missing_shard_siblings_are_completed_from_same_directory() {
+        let models_dir = PathBuf::from(r"C:\LightC-Pilot\Strata\Models");
+        let confirmed = vec![
+            (
+                "未归类".to_string(),
+                ModelItem {
+                    name: "strata-00001-of-00003.gguf".to_string(),
+                    size: 55 * 1024 * 1024,
+                    path: models_dir.join("strata-00001-of-00003.gguf"),
+                },
+            ),
+            (
+                "未归类".to_string(),
+                ModelItem {
+                    name: "strata-00002-of-00003.gguf".to_string(),
+                    size: 57 * 1024 * 1024,
+                    path: models_dir.join("strata-00002-of-00003.gguf"),
+                },
+            ),
+        ];
+        // 候选里带上真实存在的 8 MiB 尾片与一个无关文件；尾片路径用临时目录真实落盘以便 stat。
+        let temp = std::env::temp_dir().join("lightc-shard-test");
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&models_dir).unwrap();
+        let tail = models_dir.join("strata-00003-of-00003.gguf");
+        std::fs::write(&tail, vec![0u8; 8 * 1024 * 1024]).unwrap();
+        std::fs::write(models_dir.join("notes.txt"), b"x").unwrap();
+
+        let candidates = vec![
+            (tail.clone(), "strata-00003-of-00003.gguf".to_string()),
+            (
+                models_dir.join("notes.txt"),
+                "notes.txt".to_string(),
+            ),
+        ];
+
+        let completed = complete_shard_siblings(&confirmed, &candidates);
+
+        assert_eq!(completed.len(), 1, "只应补上缺失的尾片");
+        assert_eq!(completed[0].0, "未归类");
+        assert_eq!(completed[0].1.name, "strata-00003-of-00003.gguf");
+        assert_eq!(completed[0].1.size, 8 * 1024 * 1024);
+
+        let _ = std::fs::remove_dir_all(&temp);
     }
 }

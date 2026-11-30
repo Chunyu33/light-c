@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use log::{info, warn};
 
@@ -28,6 +28,14 @@ pub enum HotspotBackend {
 }
 
 impl HotspotBackend {
+    /// 进度/结果事件里的小写标识（前端据此区分引擎，与进度事件的 backend 字段一致）
+    pub fn code(&self) -> &'static str {
+        match self {
+            HotspotBackend::Mft => "mft",
+            HotspotBackend::Walkdir => "walkdir",
+        }
+    }
+
     /// 前端展示用标签
     pub fn label(&self) -> &'static str {
         match self {
@@ -86,6 +94,11 @@ pub fn scan_full_drive(
                     (map, HotspotBackend::Mft)
                 }
                 Err(e) => {
+                    // 用户点了取消导致的失败不是引擎故障，不能走“自动降级”：
+                    // 虽然取消标志能让 jwalk 很快退出，但降级日志和引擎标识会误导排查方向
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        return (HashMap::new(), HotspotBackend::Mft);
+                    }
                     warn!("[引擎选择] MFT 扫描失败，自动降级到 jwalk: {}", e);
                     let (_, map) = super::fallback_scanner::aggregate_ancestor_stats(
                         root,

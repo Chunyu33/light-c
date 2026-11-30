@@ -71,37 +71,43 @@ pub async fn save_disk_growth_html(
         return Err("导出的 HTML 内容为空".to_string());
     }
 
-    let selected_path = app
-        .dialog()
-        .file()
-        .set_title(&dialog_title)
-        .set_file_name(&default_file_name)
-        .add_filter("HTML 文件", &["html"])
-        .blocking_save_file();
-    let Some(selected_path) = selected_path else {
-        // 用户取消保存属于正常流程，不应被当作导出失败。
-        return Ok(None);
-    };
+    // 保存对话框会阻塞到用户选完路径为止（可能几秒甚至更久），
+    // 必须放进阻塞线程池，否则会一直占住 async runtime 的 worker 线程。
+    tokio::task::spawn_blocking(move || {
+        let selected_path = app
+            .dialog()
+            .file()
+            .set_title(&dialog_title)
+            .set_file_name(&default_file_name)
+            .add_filter("HTML 文件", &["html"])
+            .blocking_save_file();
+        let Some(selected_path) = selected_path else {
+            // 用户取消保存属于正常流程，不应被当作导出失败。
+            return Ok(None);
+        };
 
-    let mut output_path = PathBuf::from(selected_path.to_string());
-    let has_html_extension = output_path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("html"));
-    if !has_html_extension {
-        // 用户可以手动修改文件名，因此这里强制补全 HTML 扩展名。
-        output_path.set_extension("html");
-    }
+        let mut output_path = PathBuf::from(selected_path.to_string());
+        let has_html_extension = output_path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("html"));
+        if !has_html_extension {
+            // 用户可以手动修改文件名，因此这里强制补全 HTML 扩展名。
+            output_path.set_extension("html");
+        }
 
-    fs::write(&output_path, content).map_err(|error| {
-        format!(
-            "写入磁盘空间变化 HTML 失败（{}）：{}",
-            output_path.display(),
-            error
-        )
-    })?;
+        fs::write(&output_path, content).map_err(|error| {
+            format!(
+                "写入磁盘空间变化 HTML 失败（{}）：{}",
+                output_path.display(),
+                error
+            )
+        })?;
 
-    Ok(Some(output_path.to_string_lossy().into_owned()))
+        Ok(Some(output_path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|error| format!("保存 HTML 任务失败: {}", error))?
 }
 
 #[tauri::command]

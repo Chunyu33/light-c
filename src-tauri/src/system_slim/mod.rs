@@ -17,6 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, Window};
 
 /// 系统瘦身项状态
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SlimItemStatus {
     pub id: String,
     pub name: String,
@@ -49,6 +50,7 @@ pub struct WinsxsItemsPayload {
 /// 单独一个事件、单独一套类型，不和清理的 `system-slim:progress` 混用 ——
 /// 两者 item_id 相同，混在一起会出现"清理进度被分析进度覆盖"的串台。
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WinsxsAnalyzeProgress {
     pub percent: u8,
     pub elapsed_ms: u64,
@@ -56,6 +58,7 @@ pub struct WinsxsAnalyzeProgress {
 
 /// 系统瘦身状态汇总
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SystemSlimStatus {
     pub is_admin: bool,
     pub items: Vec<SlimItemStatus>,
@@ -67,6 +70,7 @@ pub struct SystemSlimStatus {
 /// 中文说明：休眠开关、组件清理、基线压缩都可能耗时几十秒到十几分钟。前端用它显示
 /// 阶段、百分比和已用时间，让用户明确知道"还在跑、大概到哪一步"，而不是盯着一个不动的按钮。
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SlimOperationProgress {
     /// 操作项 id，与 SlimItemStatus.id 对应，前端据此定位是哪个卡片在跑。
     pub item_id: String,
@@ -150,12 +154,20 @@ struct WinsxsDiskCache {
 
 /// 当前解析规则版本，与 `WinsxsDiskCache::schema_version` 对应。
 const WINSXS_CACHE_SCHEMA: u32 = 2;
+/// 普通清理完成后的说明窗口：这段时间内重新分析仍建议清理时，
+/// 状态文案会注明剩余部分是保留回滚的组件备份，避免用户以为清理没生效。
+const LAST_CLEANUP_HINT_WINDOW_SECS: u64 = 24 * 60 * 60;
 
 static WINSXS_ANALYZE_CACHE: LazyLock<RwLock<Option<WinsxsAnalyzeCache>>> =
     LazyLock::new(|| RwLock::new(None));
 static WINSXS_ANALYZE_RUNNING: AtomicBool = AtomicBool::new(false);
 /// 本轮分析的开始时刻（Unix 秒），用于识别"锁住了但其实早就该结束"的僵死状态。
 static WINSXS_ANALYZE_STARTED_AT: AtomicU64 = AtomicU64::new(0);
+/// 分析代数：每次真正发起分析自增。
+///
+/// 僵死分析被强制重启后，旧代线程收尾时**不得**复位新代的运行标志 ——
+/// 否则第三次调用会再起一个 DISM，两个分析同时扫组件存储。
+static WINSXS_ANALYZE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 // ============================================================================
 // 权限检测
@@ -219,21 +231,28 @@ fn prepare_winsxs_items(
     is_admin: bool,
     force_refresh: bool,
 ) -> Vec<SlimItemStatus> {
+    let cleanup_in_progress = WINSXS_CLEANUP_ACTIVE.load(Ordering::SeqCst);
+
     // 用户手动点"重新检测"时必须真的重跑一次，不能拿 10 分钟内的缓存糊弄他 ——
     // 旧行为是"点了没反应、界面像刷新了一下"，就是因为缓存直接命中了。
     // 刷新期间先用现有结论垫着（标 analyzing），新结果到了再覆盖。
     if force_refresh && is_admin {
         let fallback = get_any_cached_winsxs_result().or_else(load_disk_winsxs_cache);
-        start_winsxs_analysis(window.clone());
+        // 清理独占期间起不了分析：此时不能标"分析中"，否则转圈永远不会停。
+        let started = start_winsxs_analysis(window.clone());
 
         return match fallback {
-            Some(result) => build_winsxs_items(result, true, None),
-            None => build_winsxs_items(WinsxsAnalyzeResult::default(), true, None),
+            Some(result) => build_winsxs_items(result, started, cleanup_in_progress, None),
+            None => build_winsxs_items(WinsxsAnalyzeResult::default(), started, cleanup_in_progress, None),
         };
     }
 
-    if let Some(result) = get_cached_winsxs_result() {
-        return build_winsxs_items(result, false, None);
+    // 强制刷新时跳过内存缓存：不管有没有管理员权限，"重新检测"都不能拿
+    // 10 分钟内的旧结论糊弄。非管理员没有重跑能力，但至少要展示最接近现状的数据。
+    if !force_refresh {
+        if let Some(result) = get_cached_winsxs_result() {
+            return build_winsxs_items(result, false, false, None);
+        }
     }
 
     let stale = load_disk_winsxs_cache();
@@ -242,16 +261,16 @@ fn prepare_winsxs_items(
     // 但磁盘上 24 小时内的结论仍然值得展示 —— 总比一句"读不到"有用。
     if !is_admin {
         return match stale {
-            Some(result) => build_winsxs_items(result, false, None),
-            None => build_winsxs_items(WinsxsAnalyzeResult::default(), false, None),
+            Some(result) => build_winsxs_items(result, false, false, None),
+            None => build_winsxs_items(WinsxsAnalyzeResult::default(), false, false, None),
         };
     }
 
-    start_winsxs_analysis(window.clone());
+    let started = start_winsxs_analysis(window.clone());
 
     match stale {
-        Some(result) => build_winsxs_items(result, true, None),
-        None => build_winsxs_items(WinsxsAnalyzeResult::default(), true, None),
+        Some(result) => build_winsxs_items(result, started, cleanup_in_progress, None),
+        None => build_winsxs_items(WinsxsAnalyzeResult::default(), started, cleanup_in_progress, None),
     }
 }
 
@@ -285,6 +304,8 @@ fn start_winsxs_analysis(window: Window) -> bool {
         }
 
         WINSXS_ANALYZE_STARTED_AT.store(unix_now(), Ordering::Relaxed);
+        // 记下本次分析的代数：收尾时只有当前代才能解锁，旧代线程不影响新代。
+        let generation = WINSXS_ANALYZE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
 
         // 用 spawn_blocking 而不是 spawn：DISM 是阻塞进程调用，不能占着异步线程。
         // 这里不 await —— 结果通过事件补推，扫描接口提前返回。
@@ -293,19 +314,23 @@ fn start_winsxs_analysis(window: Window) -> bool {
 
         tokio::task::spawn_blocking(move || {
             let outcome = analyze_winsxs_sync(Some(progress_handle));
-            // 先解锁再发事件：分析本身已经结束，后续检查可以立刻复用缓存
-            WINSXS_ANALYZE_RUNNING.store(false, Ordering::SeqCst);
+            // 先解锁再发事件：分析本身已经结束，后续检查可以立刻复用缓存。
+            // 只有当前代的收尾才能解锁：被僵死判定跳过的旧代线程，
+            // 不能把新代分析的"正在运行"标志清掉。
+            if WINSXS_ANALYZE_GENERATION.load(Ordering::SeqCst) == generation {
+                WINSXS_ANALYZE_RUNNING.store(false, Ordering::SeqCst);
+            }
 
             let items = match outcome {
                 Ok(result) => {
                     set_cached_winsxs_result(result);
-                    build_winsxs_items(result, false, None)
+                    build_winsxs_items(result, false, false, None)
                 }
                 Err(error) => {
                     warn!("DISM 分析失败，本次不更新组件存储占用: {}", error);
                     // 失败也要推一次：前端收到事件才会把"分析中"的转圈停掉，
                     // 否则它会一直转，用户误以为还在跑。原因一并带上，别让用户干猜。
-                    build_winsxs_items(WinsxsAnalyzeResult::default(), false, Some(&error))
+                    build_winsxs_items(WinsxsAnalyzeResult::default(), false, false, Some(&error))
                 }
             };
 
@@ -325,12 +350,19 @@ fn start_winsxs_analysis(window: Window) -> bool {
     }
 }
 
+/// hiberfil.sys 的真实路径：跟随系统分区，系统盘不一定叫 C:。
+/// 取不到 SystemDrive 时才回退 C:，正常 Windows 都会设置该变量。
+fn hiberfil_path() -> std::path::PathBuf {
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+    std::path::PathBuf::from(format!("{}\\hiberfil.sys", drive))
+}
+
 /// 获取休眠文件状态（通过注册表检测，不依赖 powercfg 编码）
 fn get_hibernation_status() -> SlimItemStatus {
     let hibernation_enabled = check_hibernation_enabled();
-    let hiberfil_path = std::path::Path::new("C:\\hiberfil.sys");
-    let size = if hiberfil_path.exists() {
-        std::fs::metadata(hiberfil_path)
+    let hiberfil = hiberfil_path();
+    let size = if hiberfil.exists() {
+        std::fs::metadata(&hiberfil)
             .map(|m| m.len())
             .unwrap_or(0)
     } else {
@@ -376,7 +408,7 @@ fn check_hibernation_enabled() -> bool {
         }
 
         // 回退：检查 hiberfil.sys 是否存在
-        std::path::Path::new("C:\\hiberfil.sys").exists()
+        hiberfil_path().exists()
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -411,14 +443,35 @@ fn truncate_reason(reason: &str) -> String {
 fn build_winsxs_items(
     analyze_result: WinsxsAnalyzeResult,
     analyzing: bool,
+    pending_cleanup: bool,
     failure: Option<&str>,
+) -> Vec<SlimItemStatus> {
+    build_winsxs_items_with_last_cleanup(
+        analyze_result,
+        analyzing,
+        pending_cleanup,
+        failure,
+        load_last_normal_cleanup_time(),
+    )
+}
+
+fn build_winsxs_items_with_last_cleanup(
+    analyze_result: WinsxsAnalyzeResult,
+    analyzing: bool,
+    pending_cleanup: bool,
+    failure: Option<&str>,
+    last_cleanup_at: Option<u64>,
 ) -> Vec<SlimItemStatus> {
     let can_estimate = analyze_result.analysis_succeeded;
     let has_reclaimable =
         analyze_result.reclaimable_size > 0 || analyze_result.cleanup_recommended;
 
     let status_text = if !can_estimate {
-        if analyzing {
+        if pending_cleanup {
+            // 清理正在独占组件存储：此时起不了分析，也不能让界面空转圈，
+            // 明确告诉用户"清理结束后会自动重新分析"。
+            "正在清理组件存储，清理结束后会自动重新分析".to_string()
+        } else if analyzing {
             "首次分析通常需要 2-3 分钟，这段时间可以先处理其他项目".to_string()
         } else {
             // 把 DISM 自己的失败原因带出来。只说"分析失败"等于让用户和开发者一起猜 ——
@@ -429,15 +482,27 @@ fn build_winsxs_items(
             }
         }
     } else if has_reclaimable {
-        format!(
+        let mut text = format!(
             "DISM 建议清理，发现 {} 个可回收组件包",
             analyze_result.reclaimable_packages
-        )
+        );
+        // 普通清理刚完成仍建议清理，是 DISM 的正常语义：剩余部分是为保留更新回滚
+        // 而存档的组件备份（只有 ResetBase 会移除，或等保留期过后由后续清理收走）。
+        // 不注明的话用户无法区分"清过了还是这样"和"根本没清"。
+        if last_cleanup_at
+            .is_some_and(|at| unix_now().saturating_sub(at) <= LAST_CLEANUP_HINT_WINDOW_SECS)
+        {
+            text.push_str("；上次普通清理刚完成，剩余部分是为保留更新回滚能力而存档的组件备份，普通清理按设计不会移除，需要彻底释放请使用深度清理（不可逆）");
+        }
+        text
     } else {
         "DISM 未发现明确可回收的组件包，当前无需执行组件清理".to_string()
     };
     // 分析中不允许点：结论还没出来，点了只会被后端拒绝（或跑一次重复的清理）。
+    // 普通清理本身幂等，分析失败也允许尝试；ResetBase 不可逆，必须等分析确认
+    // 组件存储确实有可回收内容，否则按钮禁用，引导用户先重新检测。
     let winsxs_actionable = !analyzing && (!can_estimate || has_reclaimable);
+    let resetbase_actionable = !analyzing && can_estimate && has_reclaimable;
 
     vec![
         SlimItemStatus {
@@ -477,13 +542,16 @@ fn build_winsxs_items(
                     .to_string(),
             enabled: false,
             size: 0,
-            actionable: winsxs_actionable,
+            actionable: resetbase_actionable,
             action_text: if analyzing {
                 "分析中…".to_string()
-            } else if winsxs_actionable {
+            } else if resetbase_actionable {
                 "深度清理".to_string()
-            } else {
+            } else if can_estimate {
                 "无需清理".to_string()
+            } else {
+                // 分析失败时不可执行不可逆操作，按钮禁用，文案引导先重新检测。
+                "重新检测".to_string()
             },
             analyzing,
         },
@@ -531,6 +599,32 @@ fn store_memory_winsxs_result(result: WinsxsAnalyzeResult) {
             cached_at: std::time::Instant::now(),
         });
     }
+}
+
+/// 普通清理完成时间：单独一个小文件记录，不塞进分析结果缓存 ——
+/// 清理后分析缓存会被作废删除，但"刚清过"这件事必须在重新分析完成前也可用。
+fn last_cleanup_meta_path() -> std::path::PathBuf {
+    crate::data_dir::get_data_dir().join("system_slim_last_cleanup.json")
+}
+
+fn save_last_normal_cleanup_time(now_unix: u64) {
+    let path = last_cleanup_meta_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(error) = std::fs::write(&path, now_unix.to_string()) {
+        warn!("记录普通清理完成时间失败: {}", error);
+    }
+}
+
+fn load_last_normal_cleanup_time() -> Option<u64> {
+    let text = std::fs::read_to_string(last_cleanup_meta_path()).ok()?;
+    let at: u64 = text.trim().parse().ok()?;
+    // 超出说明窗口的时间戳没有意义，直接当没有，避免陈旧文件永久生效。
+    if unix_now().saturating_sub(at) > LAST_CLEANUP_HINT_WINDOW_SECS {
+        return None;
+    }
+    Some(at)
 }
 
 fn clear_cached_winsxs_size() {
@@ -712,13 +806,16 @@ fn run_dism_analyze(handle: Option<&AppHandle>) -> Result<(Vec<u8>, Vec<u8>, boo
 
     let started_at = std::time::Instant::now();
 
-    let mut child = Command::new("cmd")
+    let mut child = Command::new("dism.exe")
         .args([
-            "/C",
             // `/english` 让 DISM 用英文输出：解析器只认一套文案，
             // 不必为每种系统语言维护一份关键词表（中文的"建议执行组件存储清理"就和
             // "建议清理"对不上，线上因此漏判过）。
-            "dism.exe /english /online /cleanup-image /analyzecomponentstore",
+            // 直连 dism.exe，不走 cmd /C 包装：少一层进程与代码页干扰，与清理路径一致。
+            "/english",
+            "/online",
+            "/cleanup-image",
+            "/analyzecomponentstore",
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -977,14 +1074,15 @@ fn get_pagefile_status() -> SlimItemStatus {
             .chain(other_drive_paths.iter())
             .cloned()
             .collect();
+        let drive_text = if is_on_c_drive && other_drive_size > 0 {
+            "多个"
+        } else {
+            "一个"
+        };
         format!(
-            "分页文件分布在 {} 个磁盘: {}。",
-            if is_on_c_drive && other_drive_size > 0 {
-                "多"
-            } else {
-                "1"
-            },
-            all_paths.join(", ")
+            "分页文件分布在{}磁盘：{}。",
+            drive_text,
+            all_paths.join("、")
         )
     };
 
@@ -1135,11 +1233,11 @@ fn run_powercfg_hibernation_command(mode: &str) -> Result<std::process::Output, 
 
 #[cfg(target_os = "windows")]
 fn wait_for_hibernation_disabled() -> bool {
-    let hiberfil_path = std::path::Path::new("C:\\hiberfil.sys");
+    let hiberfil = hiberfil_path();
 
     // powercfg 删除系统文件可能需要短暂时间，轮询可以避免成功后立即重检造成误报。
     for _ in 0..20 {
-        if !check_hibernation_enabled() && !hiberfil_path.exists() {
+        if !check_hibernation_enabled() && !hiberfil.exists() {
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1150,8 +1248,8 @@ fn wait_for_hibernation_disabled() -> bool {
 
 #[cfg(target_os = "windows")]
 fn decode_command_output(raw: &[u8]) -> String {
-    // DISM 输出按 UTF-8 解码（命令前已经 chcp 65001）；
-    // 这里保留 lossy 回退，避免异常字节导致错误信息丢失。
+    // DISM 输出按 UTF-8 解码：/english 参数让输出是英文 ASCII，UTF-8 解码安全；
+    // 保留 lossy 回退，避免异常字节导致错误信息丢失。
     String::from_utf8_lossy(raw).into_owned()
 }
 
@@ -1176,10 +1274,14 @@ static WINSXS_ANALYZE_PID: AtomicU32 = AtomicU32::new(0);
 struct WinsxsCleanupGuard;
 
 impl WinsxsCleanupGuard {
-    fn acquire() -> Self {
-        WINSXS_CLEANUP_ACTIVE.store(true, Ordering::SeqCst);
+    /// 尝试独占组件存储。已在清理中时返回错误，拒绝并发发起第二次清理 ——
+    /// 两个 DISM 同时改组件存储必然撞 0x800f0806（另一个操作正在进行）。
+    fn try_acquire() -> Result<Self, String> {
+        if WINSXS_CLEANUP_ACTIVE.swap(true, Ordering::SeqCst) {
+            return Err("组件存储清理正在进行中，请等待当前清理完成".to_string());
+        }
         terminate_running_analysis();
-        Self
+        Ok(Self)
     }
 }
 
@@ -1192,20 +1294,52 @@ impl Drop for WinsxsCleanupGuard {
 /// 结束正在跑的 analyze 进程（如果有）。
 #[cfg(target_os = "windows")]
 fn terminate_running_analysis() {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
     let pid = WINSXS_ANALYZE_PID.swap(0, Ordering::SeqCst);
     if pid == 0 {
         return;
     }
 
-    // analyzecomponentstore 是只读的，中途结束不会破坏组件存储
+    // analyzecomponentstore 是只读的，中途结束不会破坏组件存储。
+    // 动手前先核对映像名：pid 可能已被复用，盲杀会伤及无关进程。
+    if pid_is_dism(pid) {
+        kill_process_tree(pid);
+        warn!("清理开始前结束了正在进行的 WinSxS 分析进程 (pid {})", pid);
+    }
+}
+
+/// 确认 pid 当前的映像确实是 dism.exe。
+///
+/// 记录的 pid 在进程退出后可能被系统复用给无关进程，按 pid 盲杀有误杀风险；
+/// 动手前先核对一次映像名，核对失败（进程已退出、查询失败）一律不动手。
+#[cfg(target_os = "windows")]
+fn pid_is_dism(pid: u32) -> bool {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    let output = Command::new("tasklist.exe")
+        .args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"])
+        .creation_flags(0x08000000)
+        .output();
+
+    let Ok(output) = output else {
+        return false;
+    };
+    // CSV 行形如 "dism.exe","1234",...；找不到该 pid 时 tasklist 输出提示文本而非 CSV。
+    String::from_utf8_lossy(&output.stdout)
+        .to_ascii_lowercase()
+        .contains("\"dism.exe\"")
+}
+
+/// 强制结束进程树（仅用于我们自己拉起的 DISM 进程）。
+#[cfg(target_os = "windows")]
+fn kill_process_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
     let _ = Command::new("taskkill.exe")
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .creation_flags(0x08000000)
         .output();
-    warn!("清理开始前结束了正在进行的 WinSxS 分析进程 (pid {})", pid);
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1216,26 +1350,19 @@ fn terminate_running_analysis() {}
 /// 中文说明：只结束我们自己启动、且仍在运行的那个 pid，不会误伤用户在命令行手动执行的 DISM。
 #[cfg(target_os = "windows")]
 fn terminate_previous_dism_process() {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
     let previous_pid = RUNNING_DISM_PROCESS_ID.swap(0, Ordering::SeqCst);
     if previous_pid == 0 {
         return;
     }
 
-    // 进程可能已经自然结束，taskkill 对不存在的 pid 会返回非零，这里不当作错误处理。
-    let result = Command::new("taskkill.exe")
-        .args(["/PID", &previous_pid.to_string(), "/T", "/F"])
-        .creation_flags(0x08000000)
-        .output();
-    match result {
-        Ok(output) if output.status.success() => {
-            warn!("已结束后台残留的 DISM 清理进程 (pid {})", previous_pid);
-        }
-        Ok(_) => {}
-        Err(error) => warn!("结束残留 DISM 进程失败 (pid {}): {}", previous_pid, error),
+    // 进程可能已经自然结束（此时 pid 可能已被复用），映像名对不上就不动手；
+    // 真的还在跑 DISM 时才强制结束。
+    if !pid_is_dism(previous_pid) {
+        return;
     }
+
+    kill_process_tree(previous_pid);
+    warn!("已结束后台残留的 DISM 清理进程 (pid {})", previous_pid);
 }
 
 /// 程序启动时的检查点：**有意什么都不做**。
@@ -1400,8 +1527,9 @@ async fn run_winsxs_cleanup(window: &Window, reset_base: bool) -> Result<String,
         use std::os::windows::process::CommandExt;
         use std::process::{Command, Stdio};
 
-        // 独占组件存储：叫停正在跑的分析，并在本次清理结束前不再起新的
-        let _cleanup_guard = WinsxsCleanupGuard::acquire();
+        // 独占组件存储：叫停正在跑的分析，并在本次清理结束前不再起新的。
+        // 已有清理在跑时直接拒绝，不再静默叠加。
+        let _cleanup_guard = WinsxsCleanupGuard::try_acquire()?;
 
         info!("开始清理 WinSxS 组件存储，ResetBase: {}", reset_base);
 
@@ -1501,6 +1629,12 @@ async fn run_winsxs_cleanup(window: &Window, reset_base: bool) -> Result<String,
         if success {
             info!("WinSxS 清理完成，ResetBase: {}", reset_base);
             clear_cached_winsxs_size();
+            // 普通清理完成后记录时间：重新分析仍建议清理时，界面需要说明
+            // "剩余是保留回滚的备份，不是清理没生效"。ResetBase 不记 —— 它之后
+            // 剩余可回收应当大幅下降甚至归零，说明文案反而不需要。
+            if !reset_base {
+                save_last_normal_cleanup_time(unix_now());
+            }
             emit_slim_progress(
                 window,
                 item_id,
@@ -1982,6 +2116,31 @@ mod tests {
         assert!(!clean.cleanup_recommended);
     }
 
+    /// 普通清理刚完成仍建议清理时，状态文案必须说明剩余部分是什么（避免用户以为没生效）。
+    #[test]
+    fn post_cleanup_report_explains_rollback_backups() {
+        let result = WinsxsAnalyzeResult {
+            reclaimable_size: 1024,
+            cleanup_recommended: true,
+            reclaimable_packages: 2,
+            analysis_succeeded: true,
+        };
+        let now = unix_now();
+
+        let items = build_winsxs_items_with_last_cleanup(result, false, false, None, Some(now));
+        let winsxs = items.iter().find(|item| item.id == "winsxs").unwrap();
+        assert!(
+            winsxs.status_text.contains("保留更新回滚"),
+            "刚清理完仍建议清理时必须说明原因，实际: {}",
+            winsxs.status_text
+        );
+
+        // 没有刚清理过的记录：保持原样，不额外解释
+        let items = build_winsxs_items_with_last_cleanup(result, false, false, None, None);
+        let winsxs = items.iter().find(|item| item.id == "winsxs").unwrap();
+        assert!(!winsxs.status_text.contains("保留更新回滚"));
+    }
+
     #[test]
     fn slim_progress_payload_serializes_expected_fields() {
         let progress = SlimOperationProgress {
@@ -1993,9 +2152,52 @@ mod tests {
             elapsed_ms: 1234,
         };
         let json = serde_json::to_value(&progress).expect("进度结构应可序列化");
-        // 前端依赖这些字段名，改动字段会让进度条直接失效，因此在这里锁定。
-        for key in ["item_id", "phase", "message", "percent", "status", "elapsed_ms"] {
+        // 前端依赖这些字段名（camelCase），改动字段会让进度条直接失效，因此在这里锁定。
+        for key in ["itemId", "phase", "message", "percent", "status", "elapsedMs"] {
             assert!(json.get(key).is_some(), "缺少字段: {}", key);
         }
+    }
+
+    /// 分析失败时不可执行不可逆的 ResetBase：按钮必须禁用，文案引导先重新检测；
+    /// 普通清理幂等，仍可尝试。
+    #[test]
+    fn resetbase_is_gated_when_analysis_failed() {
+        let items = build_winsxs_items(WinsxsAnalyzeResult::default(), false, false, Some("DISM 失败"));
+        let winsxs = items.iter().find(|item| item.id == "winsxs").unwrap();
+        let resetbase = items.iter().find(|item| item.id == "winsxs_resetbase").unwrap();
+        assert!(winsxs.actionable, "普通清理幂等，失败时仍可尝试");
+        assert!(!resetbase.actionable, "分析失败时 ResetBase 必须禁用");
+        assert_eq!(resetbase.action_text, "重新检测");
+
+        // 分析成功且有可回收内容：两项都可操作
+        let items = build_winsxs_items(
+            WinsxsAnalyzeResult {
+                reclaimable_size: 1024,
+                cleanup_recommended: true,
+                reclaimable_packages: 2,
+                analysis_succeeded: true,
+            },
+            false,
+            false,
+            None,
+        );
+        let resetbase = items.iter().find(|item| item.id == "winsxs_resetbase").unwrap();
+        assert!(resetbase.actionable);
+        assert_eq!(resetbase.action_text, "深度清理");
+
+        // 清理独占期间：不标"分析中"，状态文案说明正在清理（否则转圈永不停止）
+        let items = build_winsxs_items(WinsxsAnalyzeResult::default(), false, true, None);
+        let winsxs = items.iter().find(|item| item.id == "winsxs").unwrap();
+        assert!(!winsxs.analyzing);
+        assert!(winsxs.status_text.contains("正在清理"));
+    }
+
+    /// hiberfil.sys 跟随系统分区，不能硬编码 C:。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn hiberfil_path_follows_system_drive() {
+        let path = hiberfil_path();
+        let expected_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+        assert_eq!(path, std::path::PathBuf::from(format!("{}\\hiberfil.sys", expected_drive)));
     }
 }
