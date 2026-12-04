@@ -103,6 +103,32 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
   // 这样即使漏掉几个事件，最终内容也不会残缺。
   const [streamingText, setStreamingText] = useState('');
 
+  // 流式增量先攒在 ref 里，按动画帧合并后再写入 state。
+  // 后端每个 SSE 分片发一个事件，不合并的话每片都会让整个面板重渲染一次；
+  // 按帧合并后最多每帧渲染一次，肉眼仍然是连续打字。
+  const streamBufferRef = useRef('');
+  const streamFlushHandleRef = useRef<number | null>(null);
+  const flushStreamingBuffer = useCallback(() => {
+    streamFlushHandleRef.current = null;
+    const buffered = streamBufferRef.current;
+    if (!buffered) return;
+    streamBufferRef.current = '';
+    setStreamingText((previous) => previous + buffered);
+  }, []);
+  /** 丢弃尚未落盘的增量：在 streamingText 被整体清空的那些时机调用，
+      否则挂起的那一帧会在清空之后又把旧文字贴回来。 */
+  const discardStreamingBuffer = useCallback(() => {
+    if (streamFlushHandleRef.current !== null) {
+      cancelAnimationFrame(streamFlushHandleRef.current);
+      streamFlushHandleRef.current = null;
+    }
+    streamBufferRef.current = '';
+  }, []);
+  // 卸载时取消未落地的帧，避免对已卸载组件 setState
+  useEffect(() => () => {
+    if (streamFlushHandleRef.current !== null) cancelAnimationFrame(streamFlushHandleRef.current);
+  }, []);
+
   // 用 ref 保存"正在请求"的标记，避免快速连点导致并发请求
   const sendingRef = useRef(false);
   // 已经向磁盘要过历史的模块，避免来回切换时反复读文件
@@ -274,8 +300,9 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
     setDeleteResult(null);
     // 错误提示同样是"上一个模块的"：不清就会串到别的模块对话框里
     setErrorMessage('');
+    discardStreamingBuffer();
     setStreamingText('');
-  }, [activeModuleId]);
+  }, [activeModuleId, discardStreamingBuffer]);
 
   /**
    * 推一条消息并**同时落盘**：工具执行结果也要进历史，否则切走再回来就看不到。
@@ -588,7 +615,11 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
             // 用户已经切走了就别再往面板上贴字：这一轮的完整正文最后仍会落进
             // 发起时那个模块的历史，切回去看得到。
             if (activeModuleIdRef.current !== moduleId) return;
-            setStreamingText((previous) => previous + delta);
+            // 不直接 setState：攒进缓冲，等下一帧统一落盘（见 flushStreamingBuffer 处的说明）
+            streamBufferRef.current += delta;
+            if (streamFlushHandleRef.current === null) {
+              streamFlushHandleRef.current = requestAnimationFrame(flushStreamingBuffer);
+            }
           };
           // 每轮一个独立的流标识：上一轮的迟到增量不该被算进这一轮
           const callModel = (attemptTools: string[]) =>
@@ -670,6 +701,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
             { role: 'assistant' as const, content: texts.join('\n\n') },
           ];
           // 下一轮的正文从零开始显示：工具输出已经落在对话里了，不必和它拼在一起
+          discardStreamingBuffer();
           setStreamingText('');
         }
       } catch (error) {
@@ -682,6 +714,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
         }
       } finally {
         // 监听与看门狗的清理在 requestStreamReply 里就做完了，这里只收这一轮的状态
+        discardStreamingBuffer();
         setStreamingText('');
         sendingRef.current = false;
         setIsSending(false);

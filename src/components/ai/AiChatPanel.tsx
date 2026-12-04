@@ -6,7 +6,7 @@
 // 只负责展示与输入，会话状态与请求都在 AiAssistant 里。
 // ============================================================================
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
@@ -41,6 +41,75 @@ function formatDayLabel(at: number | undefined): string {
     ...(sameYear ? {} : { year: 'numeric' }),
   }).format(date);
 }
+
+/**
+ * 单条历史消息的「头像 + 气泡」。
+ *
+ * 抽成 memo 组件的原因：流式回答每帧都会更新 streamingText，父级消息列表跟着重渲染；
+ * 不隔离的话**每条历史消息都要重新跑一遍 Markdown 解析**，多轮长对话里这是最重的开销。
+ * 隔离后历史消息的 props 不变 → 直接跳过；Markdown 结果再按正文缓存，同一条只解析一次。
+ */
+const ChatMessageBody = memo(function ChatMessageBody({
+  message,
+  onPreviewImage,
+}: {
+  message: AiChatMessage;
+  onPreviewImage: (url: string) => void;
+}) {
+  const { t } = useTranslation('ai');
+  const isUser = message.role === 'user';
+  // 助手返回的是 Markdown，要渲染（走 React 节点，不用内联 HTML）；
+  // 用户自己的输入按纯文本放，不解析 —— 免得手打的标记被吃掉。
+  const rendered = useMemo(
+    () => (isUser ? message.content : renderMarkdown(message.content)),
+    [isUser, message.content],
+  );
+
+  return (
+    <div style={{ userSelect: 'all' }} className={`flex items-start gap-2 ${isUser ? 'flex-row-reverse' : ''}`}>
+      <div
+        className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full ${
+          isUser ? 'bg-[var(--bg-hover)] text-[var(--text-muted)]' : ''
+        }`}
+      >
+        {isUser ? (
+          <User className="h-3.5 w-3.5" />
+        ) : (
+          /* AI 侧头像用应用 Logo：对话里的身份标识和窗口品牌统一 */
+          <img src="/logo.svg" alt="" className="h-full w-full" draggable={false} />
+        )}
+      </div>
+      <div
+        className={`min-w-0 max-w-[80%] select-text whitespace-pre-wrap break-words rounded-xl px-2.5 py-1.5 text-sm leading-relaxed ${
+          isUser ? 'bg-[var(--brand-green)] text-white' : 'bg-[var(--ai-bubble-bg)] text-[var(--text-primary)]'
+        }`}
+      >
+        {/* 用户发的图片：缩略图在上、文字在下，点击放大。
+            这里显示的是随消息一起存下来的图，所以重开面板也还在。 */}
+        {isUser && message.images && message.images.length > 0 ? (
+          <div className="mb-1.5 flex flex-wrap gap-1.5">
+            {message.images.map((image, imageIndex) => (
+              <button
+                key={imageIndex}
+                type="button"
+                onClick={() => onPreviewImage(`data:${image.mediaType};base64,${image.dataBase64}`)}
+                title={t('previewImage')}
+                className="overflow-hidden rounded-lg ring-1 ring-inset ring-white/30"
+              >
+                <img
+                  src={`data:${image.mediaType};base64,${image.dataBase64}`}
+                  alt=""
+                  className="h-16 w-16 object-cover transition-transform hover:scale-105"
+                />
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {rendered}
+      </div>
+    </div>
+  );
+});
 
 interface AiChatPanelProps {
   messages: AiChatMessage[];
@@ -366,50 +435,7 @@ export function AiChatPanel({
                     {index > 0 && <span className="h-px flex-1 bg-[var(--border-color)]" />}
                   </div>
                 ) : null}
-                <div style={{ userSelect: 'all' }} className={`flex items-start gap-2 ${isUser ? 'flex-row-reverse' : ''}`}>
-                  <div
-                    className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full ${
-                      isUser ? 'bg-[var(--bg-hover)] text-[var(--text-muted)]' : ''
-                    }`}
-                  >
-                    {isUser ? (
-                      <User className="h-3.5 w-3.5" />
-                    ) : (
-                      /* AI 侧头像用应用 Logo：对话里的身份标识和窗口品牌统一 */
-                      <img src="/logo.svg" alt="" className="h-full w-full" draggable={false} />
-                    )}
-                  </div>
-                  <div
-                    className={`min-w-0 max-w-[80%] select-text whitespace-pre-wrap break-words rounded-xl px-2.5 py-1.5 text-sm leading-relaxed ${
-                      isUser ? 'bg-[var(--brand-green)] text-white' : 'bg-[var(--ai-bubble-bg)] text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {/* 用户发的图片：缩略图在上、文字在下，点击放大。
-                        这里显示的是随消息一起存下来的图，所以重开面板也还在。 */}
-                    {isUser && message.images && message.images.length > 0 ? (
-                      <div className="mb-1.5 flex flex-wrap gap-1.5">
-                        {message.images.map((image, imageIndex) => (
-                          <button
-                            key={imageIndex}
-                            type="button"
-                            onClick={() => setPreviewUrl(`data:${image.mediaType};base64,${image.dataBase64}`)}
-                            title={t('previewImage')}
-                            className="overflow-hidden rounded-lg ring-1 ring-inset ring-white/30"
-                          >
-                            <img
-                              src={`data:${image.mediaType};base64,${image.dataBase64}`}
-                              alt=""
-                              className="h-16 w-16 object-cover transition-transform hover:scale-105"
-                            />
-                          </button>
-                        ))}
-                      </div>
-                    ) : null}
-                    {/* 助手返回的是 Markdown，要渲染（走 React 节点，不用内联 HTML）；
-                        用户自己的输入按纯文本放，不解析 —— 免得手打的标记被吃掉。 */}
-                    {isUser ? message.content : renderMarkdown(message.content)}
-                  </div>
-                </div>
+                <ChatMessageBody message={message} onPreviewImage={setPreviewUrl} />
                 {/* 本轮实际使用的模型（后端回传的真值）：常驻显示，不跟着动作条一起等 hover。
                     切换模型后前后两条回答并排一看就知道有没有生效。 */}
                 {!isUser && message.model ? (
