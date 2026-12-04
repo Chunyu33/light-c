@@ -9,6 +9,7 @@ import { buildItemQuestion } from '../ai/aiQuestions';
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FileBox, Trash2, FileWarning, FolderOpen, Copy, StopCircle, Search } from 'lucide-react';
+import { Checkbox } from '../ui/Checkbox';
 import { ScanTimingPopover } from '../ScanTimingPopover';
 import { AdminRequiredHint } from '../AdminRequiredHint';
 import { listen } from '@tauri-apps/api/event';
@@ -590,25 +591,15 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
                       <span className="w-5 text-center text-xs font-medium text-[var(--fg-faint)]">
                         {index + 1}
                       </span>
-                      <div className={`
-                        w-5 h-5 rounded border-2 flex items-center justify-center
-                        ${isLocked
-                          ? 'soft-danger'
-                          : isSelected
-                            ? 'bg-[var(--brand-green)] border-[var(--brand-green)] cursor-pointer'
-                            : 'border-[var(--text-faint)] cursor-pointer'
-                        }
-                      `}>
-                        {isLocked ? (
-                          <svg className="w-3 h-3 text-rose-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                          </svg>
-                        ) : isSelected ? (
-                          <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                          </svg>
-                        ) : null}
-                      </div>
+                      {/* 复用 ui/Checkbox（旧驱动清理同款）。锁定项禁用勾选，
+                          "为什么不可删"由行内的 🔒 风险标签表达，不再在勾选框里画 X */}
+                      <Checkbox
+                        checked={isSelected}
+                        disabled={isLocked}
+                        locked={isLocked}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => toggleFileSelection(file.path, riskLevel)}
+                      />
                     </div>
 
                     {/* 文件图标 */}

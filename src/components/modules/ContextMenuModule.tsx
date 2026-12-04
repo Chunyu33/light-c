@@ -7,6 +7,7 @@ import { useAiModuleBridge } from '../ai/useAiModuleBridge';
 
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Checkbox } from '../ui/Checkbox';
 import {
   MousePointerClick,
   Loader2,
@@ -113,27 +114,16 @@ function EntryRow({ entry, isSelected, onToggle }: EntryRowProps) {
     >
       {/* 主行 */}
       <div className="flex items-center gap-3 p-3">
-        {/* 复选框 */}
-        <div
-          className={`
-            w-5 h-5 rounded border-2 flex items-center justify-center shrink-0
-            ${isProtected
-              ? 'border-[var(--text-faint)] bg-[var(--bg-hover)] opacity-40'
-              : isSelected
-                ? 'bg-[var(--brand-green)] border-[var(--brand-green)]'
-                : 'border-[var(--text-faint)]'
-            }
-          `}
-        >
-          {isSelected && !isProtected && (
-            <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-            </svg>
-          )}
-          {isProtected && (
-            <Shield className="w-3 h-3 text-[var(--text-faint)]" />
-          )}
-        </div>
+        {/* 复选框：复用 ui/Checkbox（旧驱动清理同款）。受保护项禁用勾选，
+            "受保护"由行首的盾牌图标表达；input 的 click 已 stopPropagation，
+            不会重复触发整行的勾选切换 */}
+        <Checkbox
+          checked={isSelected}
+          disabled={isProtected}
+          locked={isProtected}
+          onClick={(e) => e.stopPropagation()}
+          onChange={() => onToggle(entry)}
+        />
 
         {/* 图标区 */}
         <div

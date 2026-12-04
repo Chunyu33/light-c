@@ -11,6 +11,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { Bot, ChevronRight, FolderOpen, HardDrive, RefreshCw, Trash2 } from 'lucide-react';
+import { Checkbox } from '../ui/Checkbox';
 import { ModuleCard } from '../ModuleCard';
 import { EmptyState } from '../EmptyState';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -354,36 +355,15 @@ export function AiToolCleanupModule({ isPageActive = true }: ModuleRenderProps) 
                     <ChevronRight
                       className={`h-5 w-5 shrink-0 text-[var(--text-faint)] transition-transform ${isOpen ? 'rotate-90' : ''}`}
                     />
-                    {/* 工具级勾选：一键全选当前工具下的缓存目录 */}
-                    <div
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        toggleGroup(paths);
-                      }}
-                      className={`flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded border-2 transition-colors ${
-                        allSelected
-                          ? 'border-[var(--brand-green)] bg-[var(--brand-green)]'
-                          : partiallySelected
-                            ? 'border-[var(--brand-green)] bg-[var(--brand-green)]/50'
-                            : 'border-[var(--text-faint)] hover:border-[var(--text-muted)]'
-                      }`}
-                    >
-                      {(allSelected || partiallySelected) && (
-                        <svg
-                          className="h-3 w-3 text-white"
-                          fill="none"
-                          viewBox="0 0 24 24"
-                          stroke="currentColor"
-                          strokeWidth={3}
-                        >
-                          {allSelected ? (
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                          ) : (
-                            <path strokeLinecap="round" d="M5 12h14" />
-                          )}
-                        </svg>
-                      )}
-                    </div>
+                    {/* 工具级勾选：一键全选当前工具下的缓存目录。复用 ui/Checkbox（旧驱动清理同款），
+                        部分选中用 indeterminate 表达；input 的 click 已 stopPropagation，
+                        不会触发外层卡片的展开/收起 */}
+                    <Checkbox
+                      checked={allSelected}
+                      indeterminate={partiallySelected}
+                      onClick={(event) => event.stopPropagation()}
+                      onChange={() => toggleGroup(paths)}
+                    />
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--brand-green-10)] text-[var(--brand-green)]">
                       <HardDrive className="h-5 w-5" />
                     </div>
@@ -421,29 +401,13 @@ export function AiToolCleanupModule({ isPageActive = true }: ModuleRenderProps) 
                           className="flex cursor-pointer items-center gap-3 py-2 text-[0.86rem]"
                           onClick={() => toggleEntry(entry.path)}
                         >
-                          <div
-                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border-2 transition-colors ${
-                              selected.has(entry.path)
-                                ? 'border-[var(--brand-green)] bg-[var(--brand-green)]'
-                                : 'border-[var(--text-faint)]'
-                            }`}
-                          >
-                            {selected.has(entry.path) && (
-                              <svg
-                                className="h-2.5 w-2.5 text-white"
-                                fill="none"
-                                viewBox="0 0 24 24"
-                                stroke="currentColor"
-                                strokeWidth={3}
-                              >
-                                <path
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                  d="M5 13l4 4L19 7"
-                                />
-                              </svg>
-                            )}
-                          </div>
+                          {/* 复用 ui/Checkbox（旧驱动清理同款）；点击切换交给整行，
+                              组件 input 的 click 已 stopPropagation，不会双重勾选 */}
+                          <Checkbox
+                            checked={selected.has(entry.path)}
+                            onClick={(event) => event.stopPropagation()}
+                            onChange={() => toggleEntry(entry.path)}
+                          />
                           <span className="w-40 shrink-0 truncate font-medium text-[var(--text-secondary)]">
                             {entry.name}
                           </span>

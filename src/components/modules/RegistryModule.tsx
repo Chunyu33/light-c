@@ -10,6 +10,7 @@ import { useAiModuleBridge } from '../ai/useAiModuleBridge';
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Database, Loader2, Trash2, CheckCircle2, Shield } from 'lucide-react';
+import { Checkbox } from '../ui/Checkbox';
 import { ModuleCard } from '../ModuleCard';
 import { ModuleDeleteProgress } from '../ModuleDeleteProgress';
 import { ModuleScanProgress } from '../ModuleScanProgress';
@@ -373,20 +374,12 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
                     onClick={() => toggleSelect(entry)}
                   >
                     <div className="flex items-center gap-3">
-                      {/* 复选框 */}
-                      <div
-                        className={`w-5 h-5 rounded border-2 flex items-center justify-center shrink-0 ${
-                          isSelected
-                            ? 'bg-emerald-500 border-emerald-500'
-                            : 'border-[var(--text-faint)]'
-                        }`}
-                      >
-                        {isSelected && (
-                          <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                          </svg>
-                        )}
-                      </div>
+                      {/* 复用 ui/Checkbox（旧驱动清理同款），替换自绘的黑边框勾选框 */}
+                      <Checkbox
+                        checked={isSelected}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => toggleSelect(entry)}
+                      />
 
                       {/* 信息 */}
                       <div className="flex-1 min-w-0">

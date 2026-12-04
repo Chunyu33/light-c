@@ -30,6 +30,7 @@ import {
   Clock
 } from 'lucide-react';
 import { ModuleCard } from '../ModuleCard';
+import { Checkbox } from '../ui/Checkbox';
 import { ModuleDeleteProgress } from '../ModuleDeleteProgress';
 import { ModuleOperationToolbar } from '../ModuleOperationToolbar';
 import { ModuleScanProgress } from '../ModuleScanProgress';
@@ -724,31 +725,18 @@ export function SocialCleanModule({ isPageActive = true }: ModuleRenderProps) {
                         <ChevronRight className="w-5 h-5" />
                       </div>
 
-                      {/* 复选框 - 危险分类禁用 */}
-                      <div
-                        onClick={(e) => { 
-                          e.stopPropagation(); 
-                          if (hasFiles && !isCriticalCategory) toggleCategory(category); 
-                        }}
-                        className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-colors
-                          ${isCriticalCategory 
-                            ? 'soft-danger border-2 cursor-not-allowed' 
-                            : isAllSelected 
-                              ? 'bg-emerald-500 border-emerald-500 cursor-pointer' 
-                              : isPartialSelected 
-                                ? 'bg-emerald-500/50 border-emerald-500 cursor-pointer' 
-                                : 'border-[var(--fg-faint)] cursor-pointer'
-                          }`}
+                      {/* 复选框：复用 ui/Checkbox（旧驱动清理同款）。危险分类禁用勾选，
+                          原因提示保留在 title 上；emerald 色统一成组件的品牌绿。
+                          input 的 click 已 stopPropagation，不会触发外层分类行的展开/收起 */}
+                      <Checkbox
+                        checked={isAllSelected}
+                        indeterminate={isPartialSelected}
+                        disabled={!hasFiles || isCriticalCategory}
+                        locked={isCriticalCategory}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => toggleCategory(category)}
                         title={isCriticalCategory ? moduleT('social.chatUndeletable') : undefined}
-                      >
-                        {isCriticalCategory ? (
-                          <X className="w-3 h-3 text-red-500" />
-                        ) : (isAllSelected || isPartialSelected) && (
-                          <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                          </svg>
-                        )}
-                      </div>
+                      />
 
                       {/* 图标容器统一成垃圾清理那套：40px、rounded-xl、品牌绿 10% 底 + 绿色图标。
                           原来按分类换颜色，会和右侧标签抢表达，一屏里颜色太多。 */}
@@ -971,25 +959,16 @@ function FileRow({ index, file, isSelected, onToggle }: FileRowProps) {
         ${isSelected && !isCritical ? 'bg-emerald-500/5' : ''}`}
       onClick={() => !isCritical && onToggle()}
     >
-      {/* 复选框 */}
-      <div 
-        className={`w-3.5 h-3.5 rounded border-2 flex items-center justify-center shrink-0 transition-colors
-          ${isCritical 
-            ? 'soft-danger border-2' 
-            : isSelected 
-              ? 'bg-emerald-500 border-emerald-500' 
-              : 'border-[var(--fg-faint)]'
-          }`}
+      {/* 复选框：复用 ui/Checkbox（旧驱动清理同款）。点击切换仍由整行统一处理，
+          组件 input 的 click 已 stopPropagation，不会双重勾选；critical 项锁定（红色交叉） */}
+      <Checkbox
+        checked={isSelected}
+        disabled={isCritical}
+        locked={isCritical}
+        onClick={(e) => e.stopPropagation()}
+        onChange={onToggle}
         title={isCritical ? getSocialRiskTooltip(moduleT, file.risk_level) : undefined}
-      >
-        {isCritical ? (
-          <X className="w-2 h-2 text-red-500" />
-        ) : isSelected && (
-          <svg className="w-2 h-2 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-          </svg>
-        )}
-      </div>
+      />
       
       {/* 序号 */}
       <span className="w-5 text-center text-[var(--fg-faint)]">{index + 1}</span>
@@ -1368,27 +1347,17 @@ const VirtualFileRow = memo(function VirtualFileRow({ index, file, isSelected, o
         ${canToggle ? 'cursor-pointer' : ''}
         ${isCritical ? 'bg-red-500/5' : ''}`}
     >
-      {/* 复选框：只负责展示，点击交给整行统一处理。
-          这里**不能再挂 onClick** —— 否则点击复选框时自身的处理 + 冒泡到行的处理
-          会各跑一次，勾选紧接着又被取消，表现为"点了没反应"。 */}
-      <div
-        className={`w-4 h-4 rounded border-2 flex items-center justify-center shrink-0 transition-colors
-          ${isCritical
-            ? 'soft-danger border-2 cursor-not-allowed'
-            : isSelected
-              ? 'bg-emerald-500 border-emerald-500'
-              : 'border-[var(--fg-faint)]'
-          }`}
+      {/* 复选框：复用 ui/Checkbox（旧驱动清理同款）。点击切换仍交给整行统一处理，
+          组件 input 的 click 已 stopPropagation —— 不会再冒泡到行造成双重勾选；
+          危险项禁用，原因提示保留在 title 上 */}
+      <Checkbox
+        checked={isSelected}
+        disabled={isCritical}
+        locked={isCritical}
+        onClick={(e) => e.stopPropagation()}
+        onChange={onToggle}
         title={isCritical ? getSocialRiskTooltip(moduleT, file.risk_level) : undefined}
-      >
-        {isCritical ? (
-          <X className="w-2.5 h-2.5 text-red-500" />
-        ) : isSelected && (
-          <svg className="w-2.5 h-2.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-          </svg>
-        )}
-      </div>
+      />
       
       <span className="w-8 text-center text-[var(--fg-faint)]">{index + 1}</span>
       

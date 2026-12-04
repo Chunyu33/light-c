@@ -7,6 +7,7 @@ import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 import { Package, Loader2, Trash2, FolderOpen, Search, AlertTriangle, CheckCircle2, Smartphone, HardDrive, ChevronDown, ChevronUp, XCircle, ShieldCheck, ShieldPlus } from 'lucide-react';
+import { Checkbox } from '../ui/Checkbox';
 import { ModuleCard } from '../ModuleCard';
 import { ModuleOperationToolbar } from '../ModuleOperationToolbar';
 import { AiAskButton } from '../ai/AiAskButton';
@@ -998,20 +999,12 @@ export function LeftoversModule({ isPageActive = true }: ModuleRenderProps) {
                   `}
                   onClick={() => toggleSelect(leftover.path)}
                 >
-                  {/* 复选框 */}
-                  <div className={`
-                    w-5 h-5 rounded border-2 flex items-center justify-center shrink-0
-                    ${selectedPaths.has(leftover.path)
-                      ? 'bg-[var(--brand-green)] border-[var(--brand-green)]'
-                      : 'border-[var(--text-faint)]'
-                    }
-                  `}>
-                    {selectedPaths.has(leftover.path) && (
-                      <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                      </svg>
-                    )}
-                  </div>
+                  {/* 复用 ui/Checkbox（旧驱动清理同款），替换自绘的黑边框勾选框 */}
+                  <Checkbox
+                    checked={selectedPaths.has(leftover.path)}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={() => toggleSelect(leftover.path)}
+                  />
 
                   {/* 图标 - 根据类型显示不同图标 */}
                   <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${leftover.is_emulator
