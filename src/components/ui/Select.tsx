@@ -276,7 +276,7 @@ export function Select<T extends string = string>({
           /* ⚠️ 水平对齐与宽度夹持在打开后实测（见 useLayoutEffect）：
              触发器贴近窗口右缘时改为右对齐、必要时夹宽度，选项靠 truncate + title 兑底 */
           style={menuMaxWidth !== null ? { maxWidth: `${menuMaxWidth}px` } : undefined}
-          className={`glass-overlay absolute ${menuAlign === 'right' ? 'right-0' : 'left-0'} min-w-full w-max py-1 rounded-xl
+          className={`glass-overlay absolute ${menuAlign === 'right' ? 'right-0' : 'left-0'} min-w-full w-max p-1 rounded-xl
             ${openUpward ? 'bottom-full mb-1.5 slide-in-from-bottom-1' : 'top-full mt-1.5 slide-in-from-top-1'}
             /* 底色用浮层专用的 --glass-overlay-bg：.glass-overlay 的默认值会被
                bg-[var(--bg-card)]（玻璃态只有 0.42 白）覆盖，菜单会透出背后的列表文字，
@@ -295,7 +295,7 @@ export function Select<T extends string = string>({
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={handleSearchKeyDown}
               placeholder={searchPlaceholder}
-              className="m-1 mb-0.5 w-[calc(100%-0.5em)] rounded-lg border border-[var(--border-color)]
+              className="mb-1.5 w-full rounded-lg border border-[var(--border-color)]
                 bg-[var(--bg-input)] px-2 py-1.5 text-sm text-[var(--text-primary)]
                 placeholder:text-[var(--text-muted)]
                 focus:outline-none focus:border-[var(--brand-green)]/50"
@@ -316,7 +316,7 @@ export function Select<T extends string = string>({
                     onChange(option.value);
                     setOpen(false);
                   }}
-                  className={`w-full flex items-center justify-between gap-2 ${optionSizeClass} ${textClass}
+                  className={`w-full flex items-center justify-between gap-2 rounded-lg ${optionSizeClass} ${textClass}
                     transition-colors duration-100
                     ${isSelected
                       ? 'bg-[var(--brand-green)]/10 text-[var(--brand-green)] font-medium'

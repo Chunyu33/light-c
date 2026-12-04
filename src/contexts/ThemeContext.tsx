@@ -118,6 +118,18 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
     document.documentElement.classList.toggle('glass', glass);
   }, [glass]);
 
+  // 低配机器自动降一档玻璃模糊（不加设置项，用户无感）：
+  // Chromium 的 deviceMemory 上限封顶 8，32G 机器也只报 8，所以高配永远不会被误判成低配；
+  // 内存 ≤ 4G 或逻辑核 ≤ 4 才算低配。字段缺失时按高配处理 —— 宁可多耗一点也不丢效果。
+  // 只切一个标记类，具体降多少全在 glass.css 的 html.glass.glass-lite 里，与玻璃开关同一个套路。
+  const [glassLite] = useState(() => {
+    const nav = navigator as Navigator & { deviceMemory?: number };
+    return (nav.deviceMemory ?? 8) <= 4 || navigator.hardwareConcurrency <= 4;
+  });
+  useEffect(() => {
+    document.documentElement.classList.toggle('glass-lite', glass && glassLite);
+  }, [glass, glassLite]);
+
   // 玻璃态下让模块卡的镜面反光跟着指针走；关闭时这个钩子不挂任何监听。
   useGlassSpecular(glass);
 

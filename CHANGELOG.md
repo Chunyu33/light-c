@@ -9,6 +9,8 @@ Older release notes live on the [GitHub Releases page](https://github.com/evanla
 - Large-file cleanup and AI model storage: list rows no longer get cut by hard separator lines; every row is now a standalone rounded card with lighter hover and selection states, and the wallpaper stays continuous under liquid glass.
 
 - Checkboxes across cleanup modules are unified with the old-driver style: subtle rounded outline when unchecked, brand green when checked, no more heavy dark boxes under liquid glass; group headers show a half-selected state when only some children are picked, and items that can't be cleaned show a red cross.
+- The AI assistant streams long replies more smoothly, with no typing lag even after many conversation turns.
+- On lower-spec computers liquid glass automatically reduces its blur so scrolling stays smooth; dropdown options now show a clear hover highlight.
 
 ## v2.19.2
 

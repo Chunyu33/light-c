@@ -288,6 +288,13 @@ html.dark.glass {
   --glass-panel-border: rgba(255, 255, 255, 0.14);
 }
 
+/* ===== 低配机器自动降级（html.glass.glass-lite，由 ThemeContext 判定后加上）=====
+   只收模糊半径：配色、反光、壁纸全部不动 —— 视觉上仍是液态玻璃，只是没那么"厚"。
+   ⚠️ 必须放在明暗两套变量块之后：它与 html.dark.glass 同优先级，靠后者胜出。 */
+html.glass.glass-lite {
+  --glass-blur: blur(12px) saturate(140%);
+}
+
 /* ===== 浅色玻璃 + 壁纸：整叠白降一档 =====
    上面那套浅色是按中性灰渐变背景调的：壁纸自带画面和色相后，
    再叠 72% 白的卡片 + 45% 白的侧栏，整个 UI 就像蒙了一层白雾 ——
@@ -633,6 +640,11 @@ html.glass .glass-list {
       两层 backdrop-filter 叠在一起时 WebView2 会画错（踩过，表现为幽灵残影）。
       模糊由遮罩提供，这里只负责"厚度"。 */
 html.glass .glass-overlay {
+  /* 浮层里的悬停底色必须是**实色**：全局玻璃态的 --bg-hover 是 60% 白，
+     叠在 93% 白的浮层上几乎看不见 —— 鼠标划过下拉选项没有任何反馈就是这个原因。
+     与 .glass-backdrop 同一思路（弹窗内部表面一律实色），值也与之对齐。 */
+  --bg-hover: #ebeeee;
+  --bg-active: #e2e6e7;
   border-color: var(--glass-item-border);
   box-shadow:
     inset 0 1px 0 var(--glass-header-highlight),
@@ -642,6 +654,8 @@ html.glass .glass-overlay {
 }
 
 html.dark.glass .glass-overlay {
+  --bg-hover: #383838;
+  --bg-active: #3f3f3f;
   box-shadow:
     inset 0 1px 0 var(--glass-header-highlight),
     inset 0 -1px 0 var(--glass-inner-bottom),
