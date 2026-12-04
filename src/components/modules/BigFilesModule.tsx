@@ -563,9 +563,11 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
             </div>
           )}
 
-          {/* 文件列表 */}
+          {/* 文件列表：每行是公共 .list-row-card 圆角小片（定义见 styles/layout.css）。
+              不画任何行分隔线 —— 液态玻璃下靠留白 + 材质分隔，
+              通栏实线/渐隐 hairline 都会把半透明列表切成"色带" */}
           {files.length > 0 && (
-            <div className="divide-y divide-[var(--border-default)]">
+            <div>
               {files.map((file, index) => {
                 const riskLevel = file.risk_level;
                 const isSelected = selectedFiles.has(file.path);
@@ -577,6 +579,7 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
                     key={file.path}
                     onClick={() => toggleFileSelection(file.path, riskLevel)}
                     className={`
+                      list-row-card
                       px-4 py-3 flex items-center gap-3 cursor-pointer transition-all
                       ${isLocked ? 'bg-rose-500/5 cursor-not-allowed' :
                         isSelected ? 'bg-[var(--brand-green-10)] hover:bg-[var(--brand-green-10)]' : 'hover:bg-[var(--bg-hover)]'}

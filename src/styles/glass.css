@@ -791,6 +791,41 @@ html.glass .glass-item {
   }
 }
 
+/* ===== 列表行玻璃小圆片（.list-row-card，大文件清理 / AI 模型空间）=====
+   骨架（圆角 / 内缩 / 行间距）在 layout.css；这里只给玻璃态的"材质"。
+   配方对齐侧边栏选中胶囊的结论：上亮下暗 + 贴边柔投影，**不用** --glass-shadow
+   （30px 大扩散画在几十像素高的行上只会糊成灰）；也**不加 blur** ——
+   行数多，逐行重采样背景是最坏情况（项目既有约定）。
+   ⚠️ 表面必须用 background-image 而不是 background-color：
+      行的 hover / 选中 / 锁定底色是组件里的 bg-* 工具类，
+      这里的规则是无层的会压过它们（.glass-item 处踩过的坑）；
+      渐变叠在工具类底色之上，两者互不冲突。 */
+html.glass .list-row-card {
+  background-image: linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.1),
+    rgba(255, 255, 255, 0.03)
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.05),
+    0 1px 3px rgba(15, 23, 42, 0.07);
+}
+
+/* 深色玻璃：收敛白、放大黑 —— 小片比母卡亮一档才有"浮起"，
+   高光/暗边量级对齐深色 --glass-rim / --glass-inner-bottom 的既有取值。 */
+html.dark.glass .list-row-card {
+  background-image: linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.07),
+    rgba(255, 255, 255, 0.02)
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.18),
+    0 1px 3px rgba(0, 0, 0, 0.28);
+}
+
 /* ===== 侧边栏选中态（液态玻璃专用）=====
    非玻璃态保持原来的"淡绿底 + 绿字"，完全不动；
    玻璃态下做成**有厚度的玻璃胶囊**（参考稿那种白瓷片），而不是"底色 + 投影"。

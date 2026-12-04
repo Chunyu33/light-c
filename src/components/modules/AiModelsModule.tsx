@@ -907,13 +907,16 @@ function ModelTable({
           />
         </div>
       </div>
-      <div className="divide-y divide-[var(--border-color)]">
+      {/* 每行是公共 .list-row-card 圆角小片（与 BigFilesModule 同一份规则，
+          骨架见 styles/layout.css、玻璃态材质见 glass.css）：
+          不画任何行分隔线，液态玻璃下靠留白 + 材质分隔 */}
+      <div>
         {models.map(model => {
           const displayName = splitDisplayModelName(model.name);
           const modelType = getModelType(model);
 
           return (
-            <div key={`${model.sourceName}-${model.path}-${model.name}`} className={`flex items-center gap-3 px-4 hover:bg-[var(--bg-hover)] transition ${compact ? 'py-2.5' : 'py-3'}`}>
+            <div key={`${model.sourceName}-${model.path}-${model.name}`} className={`list-row-card flex items-center gap-3 px-4 hover:bg-[var(--bg-hover)] transition ${compact ? 'py-2.5' : 'py-3'}`}>
               <div className="flex min-w-0 flex-1 items-center gap-3">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--brand-green)]/10">
                   <BrainCircuit className="h-4 w-4 text-[var(--brand-green)]" />

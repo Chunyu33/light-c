@@ -538,4 +538,31 @@
   margin-inline: 0.35em;
 }
 
+/* ===== 列表行玻璃小圆片（.list-row-card）=====
+   不再画任何分隔线：通栏实线在液态玻璃下把半透明列表切成"色带"，
+   渐隐 hairline 也只是减轻。改成更贴合液态玻璃的表达 ——
+   每一行是一枚浮在母卡上的**独立圆角小片**，靠留白 + 材质分隔，
+   而不是靠线（与侧边栏导航项"胶囊 + 留白"是同一套语言）。
+   · 圆角 + 行间距：hover / 选中 / 锁定底色是组件里的 bg-* 工具类，
+     自动跟着圆角走，不会再出现方角色块；
+   · 左右内缩 0.5rem：小片不顶到母卡两缘，"浮在上面"才成立；
+   · 玻璃态的小片材质（渐变受光面 / 内高光 / 贴边柔投影）在 glass.css 的
+     html.glass .list-row-card 里；非玻璃态保持透明底 + hover 上色。
+   ⚠️ 容器里只放行元素本身（间距靠相邻选择器，不依赖容器 gap）。
+   ⚠️ 共用方：大文件清理（BigFilesModule）、AI 模型空间（AiModelsModule）。
+      新模块的行列表直接复用这个 class，不要再写一份 divide-y。 */
+.list-row-card {
+  /* 锚点：玻璃态伪元素与行内绝对定位元素都挂在这里 */
+  position: relative;
+  border-radius: 0.75rem;
+  margin-inline: 0.5rem;
+}
+.list-row-card + .list-row-card,
+.list-row-card:first-child {
+  margin-top: 0.4rem;
+}
+.list-row-card:last-child {
+  margin-bottom: 0.4rem;
+}
+
 

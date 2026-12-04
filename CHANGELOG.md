@@ -4,6 +4,10 @@ English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 
 Older release notes live on the [GitHub Releases page](https://github.com/evanlau/LightC/releases).
 
+## Unreleased
+
+- Large-file cleanup and AI model storage: list rows no longer get cut by hard separator lines; every row is now a standalone rounded card with lighter hover and selection states, and the wallpaper stays continuous under liquid glass.
+
 ## v2.19.2
 
 - AI tool cleanup: caches and logs from more agent CLIs are now found (including leftovers from Codex updates), and every cache directory gets a one-click ask-the-assistant button. Model storage no longer misses small shards of sharded models or misattributes custom directories to ComfyUI.
