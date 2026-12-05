@@ -14,13 +14,13 @@
       {
         "label": "main",
         "title": "LightC",
-        "width": 820,
-        "height": 690,
-        "minWidth": 820,
-        "minHeight": 690,
+        "width": 1188,
+        "height": 792,
+        "minWidth": 1188,
+        "minHeight": 792,
         "center": true,
         "decorations": false,
-        "visible": true
+        "visible": false
       }
     ],
     "security": {

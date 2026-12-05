@@ -5,7 +5,7 @@
 
 import { useEffect } from 'react';
 import { currentMonitor, getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
-import { getEffectiveWindowMinimumSize, getMaximumLogicalWindowSize, prepareWindowForSavedLayout } from './windowLayout';
+import { getEffectiveWindowMinimumSize, getMaximumLogicalWindowSize, prepareWindowForSavedLayout, WINDOW_MIN_SIZE } from './windowLayout';
 
 const WINDOW_STATE_STORAGE_KEY = 'c-cleanup-window-state';
 const WINDOW_STATE_VERSION = 1;
@@ -76,17 +76,24 @@ export function useWindowStatePersistence(): void {
 
     const persistCurrentSize = async (physicalSize?: { width: number; height: number }) => {
       try {
-        // 最大化时记录到的是工作区尺寸，必须保留用户最后一次普通窗口尺寸。
-        if (await appWindow.isMaximized()) return;
+        // 最大化时记录到的是工作区尺寸，最小化时 Windows 会把窗口报成 144×19 这类极小值。
+        // 两者都会覆盖用户真正拖出来的普通窗口尺寸，必须一起排除 ——
+        // 之前只挡了最大化，用户每次最小化都把好值冲成 144×19，下次启动就被夹到最小尺寸。
+        if (await appWindow.isMaximized() || await appWindow.isMinimized()) return;
 
         const scaleFactor = await appWindow.scaleFactor();
         const size = physicalSize ?? await appWindow.innerSize();
         if (!Number.isFinite(scaleFactor) || scaleFactor <= 0) return;
 
+        const width = size.width / scaleFactor;
+        const height = size.height / scaleFactor;
+        // 兜底：明显小于最小尺寸的读数一律当作异常状态（最小化中间态、DPI 切换），不写入。
+        if (width < WINDOW_MIN_SIZE.width / 2 || height < WINDOW_MIN_SIZE.height / 2) return;
+
         const state: PersistedWindowState = {
           version: WINDOW_STATE_VERSION,
-          width: Math.round(size.width / scaleFactor),
-          height: Math.round(size.height / scaleFactor),
+          width: Math.round(width),
+          height: Math.round(height),
         };
         localStorage.setItem(WINDOW_STATE_STORAGE_KEY, JSON.stringify(state));
       } catch (error) {
@@ -94,20 +101,39 @@ export function useWindowStatePersistence(): void {
       }
     };
 
+    let windowShown = false;
+    const showWindowOnce = async () => {
+      if (windowShown) return;
+      windowShown = true;
+      try {
+        await appWindow.show();
+      } catch (error) {
+        console.error('显示主窗口失败:', error);
+      }
+    };
+    // 窗口在 tauri.conf.json 里以隐藏状态创建，恢复尺寸后才显示：
+    // 否则首帧会先按配置尺寸出现，再被最小尺寸扩张，最后才到保存值，
+    // 开屏动画会连跳两次尺寸。恢复流程万一卡住也不能让窗口一直不出现，3 秒后兜底显示。
+    const showFallbackTimer = window.setTimeout(() => {
+      void showWindowOnce();
+    }, 3000);
+
     const restoreWindowSize = async () => {
       try {
         await prepareWindowForSavedLayout();
-        const savedSize = readPersistedWindowSize();
-        if (!savedSize) return;
-
         const maximumSize = await getMaximumLogicalSize();
         const minimumSize = getEffectiveWindowMinimumSize(maximumSize);
-        const restoredSize = clampWindowSize(savedSize, maximumSize, minimumSize);
+        // 没有保存值时用统一的初始尺寸（与配置、最小尺寸同一个值），并同样按工作区裁剪：
+        // 小屏工作区不足 1188×792 时不会一启动就超出屏幕，大屏保持默认值不动。
+        const targetSize = readPersistedWindowSize() ?? WINDOW_MIN_SIZE;
+        const restoredSize = clampWindowSize(targetSize, maximumSize, minimumSize);
         await appWindow.setSize(new LogicalSize(restoredSize.width, restoredSize.height));
       } catch (error) {
         console.error('恢复窗口尺寸失败:', error);
       } finally {
         restoring = false;
+        window.clearTimeout(showFallbackTimer);
+        await showWindowOnce();
       }
     };
 
@@ -142,6 +168,7 @@ export function useWindowStatePersistence(): void {
     return () => {
       disposed = true;
       restoring = true;
+      window.clearTimeout(showFallbackTimer);
       if (resizeTimer !== null) {
         window.clearTimeout(resizeTimer);
       }

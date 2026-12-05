@@ -3,8 +3,10 @@
 
 import { currentMonitor, getCurrentWindow, LogicalSize, PhysicalPosition } from '@tauri-apps/api/window';
 
-// 侧边栏包含完整功能菜单和页面内容，720px 高度可减少底部菜单被截断的情况。
-export const WINDOW_MIN_SIZE = { width: 1080, height: 720 } as const;
+// 侧边栏包含完整功能菜单和页面内容，792px 高度可减少底部菜单被截断的情况。
+// 1188×792 = 原 1080×720 放大 10%，与 tauri.conf.json 的默认窗口尺寸保持同一个值：
+// 两端不一致时，启动会先按配置尺寸出现、再被最小尺寸扩张，开屏会看到尺寸跳变。
+export const WINDOW_MIN_SIZE = { width: 1188, height: 792 } as const;
 // 预留少量工作区边距，避免窗口贴边时被任务栏或系统缩放误判为超出屏幕。
 export const WINDOW_WORK_AREA_MARGIN = 24;
 
