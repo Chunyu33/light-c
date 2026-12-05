@@ -45,6 +45,16 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        // 单例插件必须第一个注册：第二个实例走到这里就该退出，
+        // 不能先让它把 updater、opener 这些有副作用的插件初始化一遍。
+        // 二次启动时把已有窗口从最小化还原并拉到前台，用户双击图标才有反馈。
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            // get_webview_window 来自 Manager trait，这里用全限定调用避免为一行引入 use。
+            if let Some(window) = tauri::Manager::get_webview_window(app, "main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())

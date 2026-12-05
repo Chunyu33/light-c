@@ -13,6 +13,9 @@ Older release notes live on the [GitHub Releases page](https://github.com/evanla
 - Checkboxes across cleanup modules are unified with the old-driver style: subtle rounded outline when unchecked, brand green when checked, no more heavy dark boxes under liquid glass; group headers show a half-selected state when only some children are picked, and items that can't be cleaned show a red cross.
 - The AI assistant streams long replies more smoothly, with no typing lag even after many conversation turns.
 - On lower-spec computers liquid glass automatically reduces its blur so scrolling stays smooth; dropdown options now show a clear hover highlight.
+- Deep scans finish faster: the cache-directory sweep now runs alongside the file enumeration instead of waiting its turn.
+- The window size is remembered, even after minimizing before closing; the splash no longer starts at the default size and then jumps to the saved one, and the default window is slightly larger.
+- Launching the app twice no longer opens a second copy; the existing window comes to the front.
 
 ## v2.19.2
 
