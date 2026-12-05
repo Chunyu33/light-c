@@ -10,6 +10,8 @@ use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::sync::mpsc;
 use std::time::Instant;
 
+use rayon::prelude::*;
+
 use winapi::shared::minwindef::{BOOL, DWORD, LPVOID};
 use winapi::shared::ntdef::HANDLE;
 use winapi::um::handleapi::CloseHandle;
@@ -33,11 +35,25 @@ extern "system" {
 }
 
 const MFT_METADATA_MAX: u64 = 25;
-const MFT_READ_CHUNK: usize = 16 * 1024 * 1024;
-/// 读盘与解析流水线里最多同时存在几块缓冲（16MB × 3 = 48MB）。
+/// 32MB：原为 16MB。3.5GB 的 `$MFT` 按 16MB 要发 224 次读请求，
+/// 每次请求的提交/完成开销在 SSD 上已经不可忽略；加大后请求减半。
+/// 代价是每块缓冲翻倍，但缓冲总数同时收到了 3，峰值内存基本不变。
+const MFT_READ_CHUNK: usize = 32 * 1024 * 1024;
+/// 读盘与解析流水线里最多同时存在几块缓冲（32MB × 3 = 96MB）。
 ///
 /// 盘缓存命中时读比解析快得多，不封顶就会一直新分配，一张大 `$MFT` 能吃光内存。
 const MAX_PIPELINE_BUFFERS: usize = 3;
+/// 一块缓冲内部切成几段并行解析。
+///
+/// 解析是纯 CPU 且每条记录相互独立；单线程解析 370 万条要 1.5 秒，
+/// 与读盘重叠后仍会在读盘较快（盘缓存命中）的盘上成为短板。
+/// 按逻辑核数切但封顶 8：再多只是增加调度开销，解析线程本来就已经在跟读盘重叠。
+fn parse_parallelism() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 8)
+}
 /// 顺序扫描标志：告诉系统这批读取是连续向前的，让它提前预读后续数据。
 ///
 /// 不加这个标志时，每次 seek_read 都要等上一块读完才发下一个请求，
@@ -409,30 +425,69 @@ impl NtfsFileMetadataReader {
                 let mut records: Vec<MftRecordInfo> = Vec::with_capacity(capacity_hint);
                 let mut parse_nanos = 0u128;
                 let mut processed = 0usize;
+                let parallelism = parse_parallelism();
 
                 while let Ok((mut buffer, chunk)) = ready_rx.recv() {
                     let parse_started = Instant::now();
                     // 直接在读进来的缓冲上做 fixup：原来先把每条记录拷进 scratch 再修，
-                    // 71 万条记录就是 700MB 的无谓拷贝
-                    for (record_index, record) in buffer[..chunk.len]
-                        .chunks_exact_mut(self.file_record_size)
-                        .enumerate()
-                    {
-                        let record_id = chunk.base_record_id + record_index as u64;
-                        // 先用头部 flags 粗筛：空闲记录和系统元数据记录占多数，不值得做 fixup
-                        if record_id > MFT_METADATA_MAX
-                            && looks_like_active_record(record)
-                            && self.apply_fixup(record).is_some()
-                        {
-                            if let Some(info) = parse_record_info(record, record_id) {
-                                records.push(info);
-                            }
-                        }
+                    // 71 万条记录就是 700MB 的无谓拷贝。
+                    //
+                    // 一块缓冲按记录数均分成若干段**并行**解析：每条记录相互独立，
+                    // 各段只写自己收集到的结果，没有共享状态，所以不需要锁。
+                    let record_size = self.file_record_size;
+                    let record_total = chunk.len / record_size;
+                    let per_segment = (record_total / parallelism).max(1);
 
-                        processed += 1;
-                        if processed % 100_000 == 0 && !progress_cb(processed) {
-                            return Err("扫描已取消".into());
-                        }
+                    // 按记录数切段（而不是按字节），段尾天然对齐整条记录。
+                    // 用 split_at_mut 逐段切：每次切掉前一段、剩余部分继续切，
+                    // 不用 unsafe，编译器就能保证各段区间互不重叠。
+                    let mut segments: Vec<(usize, &mut [u8])> = Vec::with_capacity(parallelism);
+                    let mut remaining: &mut [u8] = &mut buffer[..chunk.len];
+                    for segment_index in 0..parallelism {
+                        let start_record = segment_index * per_segment;
+                        let end_record = if segment_index == parallelism - 1 {
+                            record_total
+                        } else {
+                            ((segment_index + 1) * per_segment).min(record_total)
+                        };
+                        // 本段记录数（最后一段含均分后的零头）
+                        let segment_records = end_record.saturating_sub(start_record);
+                        let segment_bytes = segment_records * record_size;
+                        let (segment, rest) = remaining.split_at_mut(segment_bytes);
+                        remaining = rest;
+                        segments.push((start_record, segment));
+                    }
+
+                    // rayon 在可变切片迭代器上并行，每段拿到的是 `&mut [u8]`，编译器保证互不重叠
+                    let parsed: Vec<Vec<MftRecordInfo>> = segments
+                        .into_par_iter()
+                        .map(|(start_record, segment)| {
+                            let base_id = chunk.base_record_id + start_record as u64;
+                            let mut local = Vec::new();
+                            for (record_index, record) in segment.chunks_exact_mut(record_size).enumerate() {
+                                let record_id = base_id + record_index as u64;
+                                // 先用头部 flags 粗筛：空闲记录和系统元数据记录占多数，不值得做 fixup
+                                if record_id > MFT_METADATA_MAX
+                                    && looks_like_active_record(record)
+                                    && self.apply_fixup(record).is_some()
+                                {
+                                    if let Some(info) = parse_record_info(record, record_id) {
+                                        local.push(info);
+                                    }
+                                }
+                            }
+                            local
+                        })
+                        .collect();
+
+                    // 段起点是递增的记录号，按段顺序拼接后整体仍是升序
+                    for local in parsed {
+                        records.extend(local);
+                    }
+
+                    processed += record_total;
+                    if !progress_cb(processed) {
+                        return Err("扫描已取消".into());
                     }
                     parse_nanos += parse_started.elapsed().as_nanos();
 

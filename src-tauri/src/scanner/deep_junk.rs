@@ -175,10 +175,11 @@ pub fn scan_all(window: &Window) -> Result<DeepJunkScanResult, String> {
             started_at,
         );
 
-        // 各盘之间互不依赖，必须并行扫：串行时总耗时等于各盘之和
+        // 各盘之间互不依赖，并行扫：串行时总耗时等于各盘之和
         // （实测 C 7.3s + D 2.7s + E 6.9s + F 1.1s = 18s），
         // 并行后总耗时接近最慢的那个盘，剩下的时间就是白等的。
-        // 磁盘相互独立时收益最大；若两个盘符在同一块物理盘上，会共享带宽，收益打折。
+        // ⚠️ 别按"同一块物理盘"分组串行：实测同盘分区在 NVMe 上并发读并不冲突，
+        //    组内串行只会把各盘耗时相加，是负优化（2026-12-05 已回退）。
         let stage = std::time::Instant::now();
         let (drive_results, recycle_result, recycle_ms) =
             std::thread::scope(|scope| {
@@ -195,45 +196,49 @@ pub fn scan_all(window: &Window) -> Result<DeepJunkScanResult, String> {
                     (result, recycle_started.elapsed().as_millis() as u64)
                 });
 
+                // 单个盘符的扫描逻辑（NTFS 走 MFT，失败降级为受控遍历；非 NTFS 直接受控遍历）。
+                // 抽成闭包给每个盘符的线程用，避免在 spawn 里内联一大段。
+                let scan_one_drive = |drive_letter: char| -> Result<DriveScanResult, String> {
+                    if super::big_files_engine::mft_core::is_ntfs(drive_letter) {
+                        match scan_ntfs_drive(drive_letter, window, started_at) {
+                            Ok(result) => Ok(result),
+                            Err(error) if error == "扫描已取消" => Err(error),
+                            Err(error) => {
+                                warn!(
+                                    "{} 盘 MFT 深度扫描失败，降级为受控遍历: {}",
+                                    drive_letter, error
+                                );
+                                Ok(scan_non_ntfs_drive(
+                                    drive_letter,
+                                    window,
+                                    started_at,
+                                    "NTFS",
+                                    Some(format!(
+                                        "MFT 扫描失败，已降级为受控目录遍历: {}",
+                                        error
+                                    )),
+                                ))
+                            }
+                        }
+                    } else {
+                        Ok(scan_non_ntfs_drive(
+                            drive_letter,
+                            window,
+                            started_at,
+                            "非 NTFS",
+                            Some(
+                                "非 NTFS 分区使用受控目录遍历，未执行 MFT 扫描"
+                                    .to_string(),
+                            ),
+                        ))
+                    }
+                };
+
                 let handles: Vec<_> = drive_letters
                     .iter()
                     .map(|&drive_letter| {
                         scope.spawn(move || {
-                            let result =
-                                if super::big_files_engine::mft_core::is_ntfs(drive_letter) {
-                                    match scan_ntfs_drive(drive_letter, window, started_at) {
-                                        Ok(result) => Ok(result),
-                                        Err(error) if error == "扫描已取消" => Err(error),
-                                        Err(error) => {
-                                            warn!(
-                                                "{} 盘 MFT 深度扫描失败，降级为受控遍历: {}",
-                                                drive_letter, error
-                                            );
-                                            Ok(scan_non_ntfs_drive(
-                                                drive_letter,
-                                                window,
-                                                started_at,
-                                                "NTFS",
-                                                Some(format!(
-                                                    "MFT 扫描失败，已降级为受控目录遍历: {}",
-                                                    error
-                                                )),
-                                            ))
-                                        }
-                                    }
-                                } else {
-                                    Ok(scan_non_ntfs_drive(
-                                        drive_letter,
-                                        window,
-                                        started_at,
-                                        "非 NTFS",
-                                        Some(
-                                            "非 NTFS 分区使用受控目录遍历，未执行 MFT 扫描"
-                                                .to_string(),
-                                        ),
-                                    ))
-                                };
-                            (drive_letter, result)
+                            (drive_letter, scan_one_drive(drive_letter))
                         })
                     })
                     .collect();
@@ -487,11 +492,19 @@ fn scan_ntfs_drive(
     // 实测 USN 枚举是内核遍历整张表，比用户态顺序读慢 6 倍，所以这里只读一遍。
     let stage = std::time::Instant::now();
     let metadata_reader = mft_core::NtfsFileMetadataReader::open(drive_letter)?;
+    // 上次上报进度时的累计条数：用来判断是否跨过了下一个 10 万条门槛。
+    // 回调被要求是 Fn + Sync，不能可变捕获，所以用原子量在闭包内部改值。
+    let last_reported = std::sync::atomic::AtomicUsize::new(0);
     let (entries, mft_stats) = metadata_reader.read_all_records(&|processed| {
         if is_cancelled() {
             return false;
         }
-        if processed == 0 || processed % 100_000 == 0 {
+        // 每块缓冲回调一次（32MB ≈ 3.3 万条记录），按累计条数每 10 万条报一次进度即可，
+        // 不必每块都发事件 —— 事件发得太密对前端只是负担。
+        if processed == 0
+            || processed / 100_000 != last_reported.load(Ordering::Relaxed) / 100_000
+        {
+            last_reported.store(processed, Ordering::Relaxed);
             emit_progress(
                 window,
                 "mft",
