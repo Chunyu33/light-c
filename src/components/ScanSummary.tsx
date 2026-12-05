@@ -23,6 +23,12 @@ interface ScanSummaryProps {
   selectedSize: number;
   /** 「扫描耗时」卡右上角的附加入口（耗时明细浮层），不传则不渲染 */
   timingDetail?: ReactNode;
+  /**
+   * 清理完成态的主操作（如「重新扫描」按钮），不传则不渲染。
+   * 传 ReactNode 而不是回调：扫什么、怎么扫是各模块自己的业务，
+   * 摘要组件只负责排版，不该知道扫描逻辑。
+   */
+  action?: ReactNode;
 }
 
 // 失败明细弹窗组件
@@ -165,6 +171,7 @@ export function ScanSummary({
   selectedCount,
   selectedSize,
   timingDetail,
+  action,
 }: ScanSummaryProps) {
   const { t } = useTranslation('common');
   const [showFailedModal, setShowFailedModal] = useState(false);
@@ -232,31 +239,54 @@ export function ScanSummary({
       </div>
       )}
 
-      {/* 清理结果：与「删除中」共用 StatePanel（块居中、字靠左）。
+      {/* 清理结果：与「删除中」共用 StatePanel（块全宽、字靠左）。
           这两个是同一件事的前后两步，几何必须一模一样，只换图标与文案。
+          hero 行把释放量放大到 36px 级 —— 删完 3GB 是这页最值得展示的成果，
+          旧版把它埋在 12px 长句里属于层级倒挂。
           曾经是 emerald 底 + 65vh 的整块色带（同一屏两种绿打架、底部提示悬在色块内外不定），
           也试过公共 EmptyState —— 它的文字是居中的，三四行长句每行都要重新找中轴，读起来费劲。 */}
       {deleteResult && (
         <StatePanel>
-          <div className="flex items-start gap-4">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--brand-green-10)]">
-              <CheckCircle2 className="h-5 w-5 text-[var(--brand-green)]" />
+          <div className="flex items-center gap-5">
+            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-[var(--brand-green-10)]">
+              <CheckCircle2 className="h-7 w-7 text-[var(--brand-green)]" />
             </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold leading-relaxed text-[var(--text-primary)]">
-                {deleteResult.summary_message || t('cleanCompleted')}
-              </p>
-              <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)] tabular-nums">
-                {[
-                  t('deleteStats', {
-                    success: deleteResult.success_count,
-                    size: formatSize(deleteResult.freed_physical_size),
-                  }),
-                  deleteResult.skipped_size > 0 ? t('skippedSize', { size: formatSize(deleteResult.skipped_size) }) : '',
-                  deleteResult.reboot_pending_count > 0 ? t('rebootPending', { count: deleteResult.reboot_pending_count }) : '',
-                ].filter(Boolean).join('')}
+            <div className="min-w-0">
+              <p className="text-sm text-[var(--text-muted)]">{t('freedLabel')}</p>
+              <p className="text-4xl font-bold leading-tight text-[var(--text-primary)] tabular-nums">
+                {formatSize(deleteResult.freed_physical_size)}
               </p>
             </div>
+          </div>
+
+          {/* 次级统计卡：与「删除中」的 details 卡、顶部扫描统计卡同一种视觉语言。
+              跳过/待重启为 0 时不渲染 —— 没发生的事不占位。 */}
+          <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {[
+              {
+                label: t('deletedFilesLabel'),
+                value: t('deleteSuccessCount', { n: deleteResult.success_count.toLocaleString() }),
+              },
+              deleteResult.skipped_size > 0
+                ? { label: t('skippedLabel'), value: formatSize(deleteResult.skipped_size) }
+                : null,
+              deleteResult.reboot_pending_count > 0
+                ? {
+                    label: t('rebootPendingLabel'),
+                    value: t('deleteSuccessCount', { n: deleteResult.reboot_pending_count.toLocaleString() }),
+                  }
+                : null,
+            ]
+              .filter((item): item is { label: string; value: string } => item !== null)
+              .map((item) => (
+                <div
+                  key={item.label}
+                  className="glass-block rounded-lg border border-[var(--border-default)] bg-[var(--bg-card)] p-3"
+                >
+                  <p className="text-xs text-[var(--fg-muted)]">{item.label}</p>
+                  <p className="mt-1 text-base font-bold text-[var(--fg-primary)] tabular-nums">{item.value}</p>
+                </div>
+              ))}
           </div>
 
           {(deleteResult.needs_reboot || failedFiles.length > 0) && (
@@ -279,6 +309,9 @@ export function ScanSummary({
               )}
             </div>
           )}
+
+          {/* 主操作放最底部：有警告时在警告下方，没警告时紧跟统计卡 —— 位置稳定可预期 */}
+          {action && <div className="mt-6">{action}</div>}
         </StatePanel>
       )}
 

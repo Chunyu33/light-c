@@ -42,9 +42,10 @@
     "preparing": "正在准备清理任务",
     "cleaning": "正在清理垃圾文件",
     "processed": "已处理 {{current}} / {{total}} 个文件",
-    "freed": "已释放 {{size}}",
-    "failed": "失败 {{count}}",
-    "speed": "速度 {{speed}}",
+    "freedLabel": "已释放",
+    "failedLabel": "失败",
+    "speedLabel": "速度",
+    "remainingLabel": "预计剩余",
     "doNotClose": "请勿关闭窗口，清理完成后可继续使用其他功能"
   },
   "verification": {

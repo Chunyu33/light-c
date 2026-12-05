@@ -7,7 +7,7 @@ import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import i18n from '../../i18n';
 import { useSettings } from '../../contexts';
 import { useTranslation } from 'react-i18next';
-import { Trash2 } from 'lucide-react';
+import { RefreshCw, Trash2 } from 'lucide-react';
 import { listen } from '@tauri-apps/api/event';
 import { ModuleCard } from '../ModuleCard';
 import { ModuleDeleteProgress } from '../ModuleDeleteProgress';
@@ -861,10 +861,21 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
               progressLabel={t('deleteProgress.processed', { current: deleteProcessedCount.toLocaleString(), total: deleteTotalCount.toLocaleString() })}
               percent={deleteProgressPercent}
               details={[
-                t('deleteProgress.freed', { size: formatSize(deleteProgress?.freed_physical_size ?? 0) }),
-                t('deleteProgress.failed', { count: deleteProgress?.failed_count ?? 0 }),
-                t('deleteProgress.speed', { speed: formatDeleteSpeed(deleteProgress) }),
-                getDeleteRemainingTime(deleteProgress),
+                // 统计卡改为 label + value 两段：排版交给 ModuleDeleteProgress，
+                // 这里只提供已本地化的分类名和数值。
+                {
+                  label: t('deleteProgress.freedLabel'),
+                  value: formatSize(deleteProgress?.freed_physical_size ?? 0),
+                },
+                {
+                  label: t('deleteProgress.failedLabel'),
+                  value: (deleteProgress?.failed_count ?? 0).toLocaleString(),
+                },
+                { label: t('deleteProgress.speedLabel'), value: formatDeleteSpeed(deleteProgress) },
+                {
+                  label: t('deleteProgress.remainingLabel'),
+                  value: getDeleteRemainingTime(deleteProgress),
+                },
               ]}
               hint={t('deleteProgress.doNotClose')}
             />
@@ -906,6 +917,21 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
               selectedCount={selectedPaths.size}
               selectedSize={selectedSize}
               timingDetail={timingGroups.length > 0 ? <ScanTimingPopover groups={timingGroups} /> : undefined}
+              action={
+                // 清理完成态的主操作：头部的小按钮不显眼，面板里给一个真正的 CTA
+                // 形成闭环。样式沿用 ModuleCard 完成态按钮（淡绿底、悬停变实心绿），
+                // 不另发明一套；扫描进行中禁用，与头部按钮语义一致。
+                deleteResult ? (
+                  <button
+                    onClick={handleScan}
+                    disabled={moduleState.status === 'scanning'}
+                    className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-[0.93rem] font-semibold transition-all duration-200 border shadow-sm active:scale-[0.98] border-[var(--brand-green-20)] bg-[var(--brand-green-10)] text-[var(--brand-green)] hover:enabled:bg-[var(--brand-green)] hover:enabled:text-white hover:enabled:border-[var(--brand-green)] hover:enabled:shadow-[0_6px_18px_rgba(7,193,96,0.18)] disabled:cursor-not-allowed disabled:opacity-50 disabled:shadow-none"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                    {i18n.t('rescan', { ns: 'common' })}
+                  </button>
+                ) : undefined
+              }
             />
           )}
 

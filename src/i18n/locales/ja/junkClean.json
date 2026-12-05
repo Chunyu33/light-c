@@ -42,9 +42,10 @@
     "preparing": "クリーンタスクを準備中",
     "cleaning": "ジャンクファイルをクリーン中",
     "processed": "{{current}} / {{total}} 個のファイルを処理済み",
-    "freed": "{{size}} 解放",
-    "failed": "失敗 {{count}}",
-    "speed": "速度 {{speed}}",
+    "freedLabel": "解放済み",
+    "failedLabel": "失敗",
+    "speedLabel": "速度",
+    "remainingLabel": "残り時間",
     "doNotClose": "ウィンドウを閉じないでください。クリーン完了後も他の機能を使用できます。"
   },
   "verification": {

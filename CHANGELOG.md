@@ -6,6 +6,8 @@ Older release notes live on the [GitHub Releases page](https://github.com/evanla
 
 ## Unreleased
 
+- Junk cleanup's deleting and finished screens are redesigned: a large progress ring with the live numbers beside it, the freed space shown big and bold when done, and a rescan button right where the result is.
+
 - Large-file cleanup and AI model storage: list rows no longer get cut by hard separator lines; every row is now a standalone rounded card with lighter hover and selection states, and the wallpaper stays continuous under liquid glass.
 
 - Checkboxes across cleanup modules are unified with the old-driver style: subtle rounded outline when unchecked, brand green when checked, no more heavy dark boxes under liquid glass; group headers show a half-selected state when only some children are picked, and items that can't be cleaned show a red cross.

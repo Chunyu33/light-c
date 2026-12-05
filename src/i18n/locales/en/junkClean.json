@@ -42,9 +42,10 @@
     "preparing": "Preparing cleanup tasks",
     "cleaning": "Cleaning junk files",
     "processed": "{{current}} / {{total}} files processed",
-    "freed": "Freed {{size}}",
-    "failed": "Failed {{count}}",
-    "speed": "Speed {{speed}}",
+    "freedLabel": "Freed",
+    "failedLabel": "Failed",
+    "speedLabel": "Speed",
+    "remainingLabel": "Remaining",
     "doNotClose": "Do not close the window. You can continue using other features after cleaning."
   },
   "verification": {
