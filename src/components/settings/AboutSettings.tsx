@@ -9,6 +9,7 @@ import { getDistributionChannel, getSystemInfo, type DistributionChannel, type S
 import { formatSize } from '../../utils/format';
 import binlockxIcon from '../../assets/binlockx.svg';
 import viapIcon from '../../assets/viap.svg';
+import nanostatIcon from '../../assets/nanostat.svg';
 import { useTranslation } from 'react-i18next';
 import i18n from '../../i18n';
 import { LIGHTC_OFFICIAL_WEBSITE_URL } from '../../config/officialLinks';
@@ -303,6 +304,13 @@ function MoreToolsSection() {
         t('toolBinlockxDesc'),
       downloadUrl: 'https://pan.quark.cn/s/4243a5142b29',
       detailUrl: 'https://binlockx.evan666.cc/',
+    },
+    {
+      name: 'NanoStat',
+      icon: nanostatIcon,
+      description: t('toolNanostatDesc'),
+      downloadUrl: 'https://pan.quark.cn/s/6587438bd702',
+      detailUrl: 'https://nanostat.evan666.cc/',
     },
   ];
 
