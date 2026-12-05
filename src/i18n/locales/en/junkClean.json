@@ -15,6 +15,7 @@
     "mft": "Enumerating NTFS file records",
     "path": "Rebuilding candidate file paths",
     "walkdir": "Supplement scan",
+    "walkdirOverlap": "Supplement scan (parallel with enumeration)",
     "recycle": "Recycle bin",
     "parallel": "Drives + recycle bin (parallel)",
     "merge": "Merge results",

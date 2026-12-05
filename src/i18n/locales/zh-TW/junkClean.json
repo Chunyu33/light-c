@@ -15,6 +15,7 @@
     "mft": "列舉 NTFS 檔案記錄",
     "path": "重建候選檔案路徑",
     "walkdir": "補掃快取目錄",
+    "walkdirOverlap": "補掃快取目錄（與列舉並行）",
     "recycle": "資源回收筒掃描",
     "parallel": "各磁碟＋資源回收筒（並行）",
     "merge": "合併結果",

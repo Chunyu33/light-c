@@ -86,6 +86,8 @@ function getScanStageLabel(stage: string, isDeep: boolean): string {
     case 'mft': return i18n.t('scanStages.mft', { ns: 'junkClean' });
     case 'path': return i18n.t('scanStages.path', { ns: 'junkClean' });
     case 'walkdir': return i18n.t('scanStages.walkdir', { ns: 'junkClean' });
+    // 补扫现在和 MFT 枚举同时跑，单独一个 key 让耗时明细上说清它不是串行叠加的
+    case 'walkdir_overlap': return i18n.t('scanStages.walkdirOverlap', { ns: 'junkClean' });
     case 'filter': return i18n.t('scanStages.filter', { ns: 'junkClean' });
     case 'recycle': return i18n.t('scanStages.recycle', { ns: 'junkClean' });
     case 'parallel': return i18n.t('scanStages.parallel', { ns: 'junkClean' });

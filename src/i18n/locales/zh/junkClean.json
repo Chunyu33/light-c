@@ -15,6 +15,7 @@
     "mft": "枚举 NTFS 文件记录",
     "path": "重建候选文件路径",
     "walkdir": "补扫缓存目录",
+    "walkdirOverlap": "补扫缓存目录（与枚举并行）",
     "recycle": "回收站扫描",
     "parallel": "各盘 + 回收站（并行）",
     "merge": "合并结果",

@@ -487,6 +487,17 @@ fn scan_ntfs_drive(
         started_at,
     );
 
+    // 补扫与 MFT 枚举互不依赖（只依赖最后的按路径去重），必须并行跑：
+    // 实测 C 盘补扫 2.1 秒，串在 MFT 之后就是纯白等，而 MFT 段有 5 秒足够把它完全藏住。
+    // window clone 一份移进线程：补扫要发进度事件，Window 是 Clone + Send。
+    let supplement_window = window.clone();
+    let supplement_started = std::time::Instant::now();
+    let supplement_handle = std::thread::spawn(move || {
+        let mut collected: Vec<(JunkCategory, FileInfo)> = Vec::new();
+        scan_supplement_roots(drive_letter, &supplement_window, started_at, &mut collected);
+        (collected, supplement_started.elapsed().as_millis() as u64)
+    });
+
     // 一次顺序读 $MFT 就能同时拿到名字（$FILE_NAME 属性）、父子关系和大小（$DATA 属性）。
     // 原先先走一次 USN 枚举拿名字、再读一遍 $MFT 拿大小，同一份数据过了两遍；
     // 实测 USN 枚举是内核遍历整张表，比用户态顺序读慢 6 倍，所以这里只读一遍。
@@ -610,25 +621,7 @@ fn scan_ntfs_drive(
         started_at,
     );
 
-    if candidates.is_empty() {
-        return Ok(DriveScanResult {
-            summary: DeepJunkDriveSummary {
-                drive_letter: drive_label,
-                file_system: "NTFS".to_string(),
-                backend: "mft".to_string(),
-                matched_file_count: 0,
-                matched_size: 0,
-                warning: None,
-                stage_durations,
-                total_duration_ms: drive_started.elapsed().as_millis() as u64,
-                mft_fragments: mft_stats.fragments,
-                mft_io_ms: mft_stats.io_ms,
-                mft_parse_ms: mft_stats.parse_ms,
-            },
-            files: Vec::new(),
-        });
-    }
-
+    // MFT 没命中也要继续走完：补扫正是兜底 MFT 漏掉的文件，不能在这个分支把它的结果丢掉。
     // 大小和修改时间在顺序读 $MFT 时已经解析好，这里不再二次读盘
     let mut files = Vec::new();
     for (index, category, path) in candidates {
@@ -647,10 +640,24 @@ fn scan_ntfs_drive(
     }
 
     // MFT/USN 枚举只覆盖变更日志中尚存的记录，老且长期未变的系统缓存文件会被跳过；
-    // 这里对所有白名单缓存根目录做一次受控遍历，与 MFT 结果按小写路径去重后补齐缺口。
-    let stage = std::time::Instant::now();
-    scan_supplement_roots(drive_letter, window, started_at, &mut files);
-    record_stage(&mut stage_durations, "walkdir", stage);
+    // 补扫线程在开始读盘时就已经起跑，这里只取结果（没跑完就等它）。
+    // 与 MFT 结果按小写路径去重，MFT 先到先得，和原来串行时的先后顺序一致。
+    let (supplement_files, supplement_ms) = supplement_handle.join().unwrap_or_else(|_| {
+        // 补扫线程 panic 不该让整盘结果作废：MFT 那部分已经拿到了，记一条警告继续。
+        warn!("{} 盘补扫线程异常退出，本次仅使用 MFT 结果", drive_label);
+        (Vec::new(), 0)
+    });
+    record_stage_ms(&mut stage_durations, "walkdir_overlap", supplement_ms);
+    let mut visited_paths: HashSet<String> = files
+        .iter()
+        .map(|(_, file)| file.path.to_ascii_lowercase())
+        .collect();
+    for (category, file) in supplement_files {
+        if !visited_paths.insert(file.path.to_ascii_lowercase()) {
+            continue;
+        }
+        files.push((category, file));
+    }
 
     files.sort_by(|left, right| left.1.path.cmp(&right.1.path));
     let matched_size = files.iter().map(|(_, file)| file.size).sum();
@@ -934,10 +941,9 @@ fn scan_supplement_roots(
     results: &mut Vec<(JunkCategory, FileInfo)>,
 ) {
     let drive_label = format!("{}:", drive_letter);
-    let mut visited = results
-        .iter()
-        .map(|(_, file)| file.path.to_ascii_lowercase())
-        .collect::<HashSet<_>>();
+    // 这里只做补扫结果内部去重（根之间可能互相嵌套）；与 MFT 结果的去重由调用方统一完成 ——
+    // 补扫现在和 MFT 并行，起跑时还没有 MFT 结果可以参照。
+    let mut visited: HashSet<String> = HashSet::new();
 
     emit_progress(
         window,
@@ -1166,6 +1172,17 @@ fn record_stage(
     durations.push(DeepJunkStageDuration {
         stage: stage.to_string(),
         duration_ms: started.elapsed().as_millis() as u64,
+    });
+}
+
+/// 记录一个并行阶段的耗时。
+///
+/// 并行阶段不能用「开始 → 结束」的时间差来记：那样量到的是等待 join 的时间，
+/// 不是它真正干了多久。由执行线程自己算好耗时，这里直接写入。
+fn record_stage_ms(durations: &mut Vec<DeepJunkStageDuration>, stage: &str, duration_ms: u64) {
+    durations.push(DeepJunkStageDuration {
+        stage: stage.to_string(),
+        duration_ms,
     });
 }
 
