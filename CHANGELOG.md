@@ -4,19 +4,12 @@ English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 
 Older release notes live on the [GitHub Releases page](https://github.com/evanlau/LightC/releases).
 
-## Unreleased
+## v2.19.3
 
-- Junk cleanup's deleting and finished screens are redesigned: a large progress ring with the live numbers beside it, the freed space shown big and bold when done, and a rescan button right where the result is.
-
-- Large-file cleanup and AI model storage: list rows no longer get cut by hard separator lines; every row is now a standalone rounded card with lighter hover and selection states, and the wallpaper stays continuous under liquid glass.
-
-- Checkboxes across cleanup modules are unified with the old-driver style: subtle rounded outline when unchecked, brand green when checked, no more heavy dark boxes under liquid glass; group headers show a half-selected state when only some children are picked, and items that can't be cleaned show a red cross.
-- The AI assistant streams long replies more smoothly, with no typing lag even after many conversation turns.
-- On lower-spec computers liquid glass automatically reduces its blur so scrolling stays smooth; dropdown options now show a clear hover highlight.
-- Deep scans finish faster: the cache-directory sweep now runs alongside the file enumeration instead of waiting its turn.
-- The window size is remembered, even after minimizing before closing; the splash no longer starts at the default size and then jumps to the saved one, and the default window is slightly larger.
-- Launching the app twice no longer opens a second copy; the existing window comes to the front.
-- The sidebar's author link is now a More tools dialog listing the author's other utilities, each downloadable from the cloud drive in one click.
+- The deleting and finished screens are redesigned, lists use rounded cards, and checkboxes look the same everywhere.
+- Deep scans are faster, long AI replies don't stutter, and glass effects cost less on low-spec machines.
+- Window size is remembered and the splash no longer jumps; double-clicking the icon keeps a single window.
+- The sidebar author link is now a More tools dialog with one-click cloud-drive downloads.
 
 ## v2.19.2
 
