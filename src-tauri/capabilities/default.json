@@ -11,6 +11,8 @@
     "core:window:allow-maximize",
     "core:window:allow-unmaximize",
     "core:window:allow-is-maximized",
+    "core:window:allow-is-minimized",
+    "core:window:allow-show",
     "core:window:allow-set-size",
     "core:window:allow-set-min-size",
     "core:window:allow-set-position",

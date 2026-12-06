@@ -70,6 +70,18 @@ pub fn run() {
             }
             // 壁纸存到数据目录后靠 asset 协议加载，scope 不跨进程保留，启动时重新授权。
             commands::data::authorize_wallpaper(app.handle());
+            // 窗口按隐藏状态创建、由前端恢复尺寸后再显示。前端如果因为脚本报错或权限缺失
+            // 没走到 show 那一步，用户看到的就是"点了图标什么都没发生"。这里兜底：
+            // 2 秒后窗口仍不可见就强制显示 —— 宁可露出白屏（还能开调试），也别静默不启动。
+            if let Some(main_window) = tauri::Manager::get_webview_window(app, "main") {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(2000));
+                    if !main_window.is_visible().unwrap_or(true) {
+                        log::warn!("前端未在预期时间内显示主窗口，兜底显示");
+                        let _ = main_window.show();
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
