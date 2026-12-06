@@ -76,8 +76,10 @@ pub fn run() {
             if let Some(main_window) = tauri::Manager::get_webview_window(app, "main") {
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(2000));
-                    if !main_window.is_visible().unwrap_or(true) {
-                        log::warn!("前端未在预期时间内显示主窗口，兜底显示");
+                    // 读不到可见状态时按"不可见"处理：show 对已显示的窗口是空操作，
+                    // 而这里一旦判断成"已经可见"就会放弃兜底 —— 窗口出不来比多显示一次严重得多。
+                    if !main_window.is_visible().unwrap_or(false) {
+                        log::warn!("前端未在预期时间内显示主窗口，由后端兜底显示");
                         let _ = main_window.show();
                     }
                 });
