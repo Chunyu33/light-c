@@ -3,13 +3,14 @@
 
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Github, Globe, Heart, ScrollText, UserRound } from 'lucide-react';
+import { Boxes, Github, Globe, Heart, ScrollText } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getVersion } from '@tauri-apps/api/app';
 import { APP_MODULE_META, type AppModuleId } from '../config/moduleMeta';
 import { FONT_SIZE_CONFIGS, useFontSize, useSettings } from '../contexts';
 import { SupportModal } from './SupportModal';
-import { AUTHOR_HOMEPAGE_URL, LIGHTC_CHANGELOG_URL, LIGHTC_GITHUB_URL, LIGHTC_OFFICIAL_WEBSITE_URL } from '../config/officialLinks';
+import { MoreToolsModal } from './MoreToolsModal';
+import { LIGHTC_CHANGELOG_URL, LIGHTC_GITHUB_URL, LIGHTC_OFFICIAL_WEBSITE_URL } from '../config/officialLinks';
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'c-cleanup-sidebar-collapsed';
 const SIDEBAR_WIDTH_STORAGE_KEY = 'c-cleanup-sidebar-width';
@@ -139,6 +140,8 @@ export function SidebarNav() {
   const [appVersion, setAppVersion] = useState('');
   /** 支持作者弹窗。与设置页「意见反馈 - 支持作者」共用同一个组件 */
   const [isSupportOpen, setIsSupportOpen] = useState(false);
+  /** 更多工具弹窗。原来这里是指向作者主页的外链，改成弹窗后顺手把同作者的工具集中推荐 */
+  const [isMoreToolsOpen, setIsMoreToolsOpen] = useState(false);
 
   useEffect(() => {
     getVersion()
@@ -290,17 +293,18 @@ export function SidebarNav() {
             <Github size={15} strokeWidth={1.7} />
           </a>
         )}
+        {/* 原来这里是指向作者主页的外链，现在改成弹窗：同作者的工具集中在一处，
+            网盘下载入口也顺带摆到用户眼前，比跳一个主页更直接。 */}
         {!isCollapsed && (
-          <a
-            href={AUTHOR_HOMEPAGE_URL}
-            target="_blank"
-            rel="noopener noreferrer"
+          <button
+            type="button"
+            onClick={() => setIsMoreToolsOpen(true)}
             className="sidebar-nav__footer-icon"
-            aria-label={t('footerAuthor')}
-            title={t('footerAuthor')}
+            aria-label={t('footerMoreTools')}
+            title={t('footerMoreTools')}
           >
-            <UserRound size={15} strokeWidth={1.7} />
-          </a>
+            <Boxes size={15} strokeWidth={1.7} />
+          </button>
         )}
         {/* 原来这里是版本号文字，现在换成爱心：点击打开赞助弹窗。
             版本号挪到弹窗底部（「设置 - 关于」里本来就有）。
@@ -354,6 +358,8 @@ export function SidebarNav() {
 
       {/* 支持作者弹窗：与设置页共用，自己不维护二维码和支付切换 */}
       <SupportModal isOpen={isSupportOpen} onClose={() => setIsSupportOpen(false)} version={appVersion} />
+      {/* 更多工具弹窗：工具清单与设置-关于共用 src/config/moreTools.ts */}
+      <MoreToolsModal isOpen={isMoreToolsOpen} onClose={() => setIsMoreToolsOpen(false)} />
     </aside>
   );
 }

@@ -16,6 +16,7 @@ Older release notes live on the [GitHub Releases page](https://github.com/evanla
 - Deep scans finish faster: the cache-directory sweep now runs alongside the file enumeration instead of waiting its turn.
 - The window size is remembered, even after minimizing before closing; the splash no longer starts at the default size and then jumps to the saved one, and the default window is slightly larger.
 - Launching the app twice no longer opens a second copy; the existing window comes to the front.
+- The sidebar's author link is now a More tools dialog listing the author's other utilities, each downloadable from the cloud drive in one click.
 
 ## v2.19.2
 

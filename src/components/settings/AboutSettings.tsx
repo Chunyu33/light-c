@@ -7,9 +7,7 @@ import { ArrowUpRight, Code2, Cpu, Download, ExternalLink, HardDrive, HelpCircle
 import { getVersion } from '@tauri-apps/api/app';
 import { getDistributionChannel, getSystemInfo, type DistributionChannel, type SystemInfo } from '../../api/commands';
 import { formatSize } from '../../utils/format';
-import binlockxIcon from '../../assets/binlockx.svg';
-import viapIcon from '../../assets/viap.svg';
-import nanostatIcon from '../../assets/nanostat.svg';
+import { MORE_TOOLS } from '../../config/moreTools';
 import { useTranslation } from 'react-i18next';
 import i18n from '../../i18n';
 import { LIGHTC_OFFICIAL_WEBSITE_URL } from '../../config/officialLinks';
@@ -286,33 +284,9 @@ export function AboutSettings() {
 }
 
 // 更多工具推荐放在关于页底部，用轻量入口承接同作者的其他实用工具，不打断主设置流程。
+// 工具清单与侧边栏的「更多工具」弹窗共用 src/config/moreTools.ts，这里只多给一个详情入口。
 function MoreToolsSection() {
   const { t } = useTranslation('ui');
-  const tools = [
-    {
-      name: 'Viap',
-      icon: viapIcon,
-      description: t('toolViapDesc'),
-      downloadUrl: 'https://pan.quark.cn/s/4761ee4ba698',
-      // 官网详情页：介绍比弹窗里这一句话完整得多
-      detailUrl: 'https://viap.evan666.cc/',
-    },
-    {
-      name: 'BinlockX',
-      icon: binlockxIcon,
-      description:
-        t('toolBinlockxDesc'),
-      downloadUrl: 'https://pan.quark.cn/s/4243a5142b29',
-      detailUrl: 'https://binlockx.evan666.cc/',
-    },
-    {
-      name: 'NanoStat',
-      icon: nanostatIcon,
-      description: t('toolNanostatDesc'),
-      downloadUrl: 'https://pan.quark.cn/s/6587438bd702',
-      detailUrl: 'https://nanostat.evan666.cc/',
-    },
-  ];
 
   return (
     <div className="space-y-3">
@@ -321,7 +295,7 @@ function MoreToolsSection() {
         {t('moreTools')}
       </h4>
       <div className="space-y-3">
-        {tools.map(({ name, icon, description, downloadUrl, detailUrl }) => (
+        {MORE_TOOLS.map(({ name, icon, descriptionKey, downloadUrl, detailUrl }) => (
           <div
             key={name}
             className="glass-block rounded-2xl bg-[var(--bg-main)] border border-[var(--border-color)] p-4"
@@ -333,7 +307,7 @@ function MoreToolsSection() {
               </div>
               <h5 className="text-sm font-semibold text-[var(--text-primary)]">{name}</h5>
             </div>
-            <p className="text-sm text-[var(--text-secondary)] leading-relaxed">{description}</p>
+            <p className="text-sm text-[var(--text-secondary)] leading-relaxed">{t(descriptionKey)}</p>
             <div className="mt-4 flex flex-wrap gap-2">
               {/* 详情放在下载前面：先了解、再下载，读起来是自然顺序 */}
               <a
