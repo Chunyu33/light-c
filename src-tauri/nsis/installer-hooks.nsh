@@ -17,6 +17,10 @@ Function LightC_CloseRunningProcess
 FunctionEnd
 
 Function LightC_CheckWebView2Runtime
+  ; 自动更新走静默安装（/S）：此时应用本身正用 WebView2 跑着，检测不可能失败；
+  ; 而静默模式下 MessageBox 不显示、Abort 却照样中止安装，更新会"成功"但文件没换。
+  IfSilent done
+
   ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
   Call LightC_IsValidWebView2Version
   Pop $1

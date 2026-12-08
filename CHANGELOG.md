@@ -4,6 +4,11 @@ English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 
 Older release notes live on the [GitHub Releases page](https://github.com/evanlau/LightC/releases).
 
+## v2.19.4
+
+- Fixed the app closing without reopening after a restart with administrator rights.
+- When an automatic update doesn't take effect, the app now says so and offers both the cloud drive and the official website instead of looping on the same prompt.
+
 ## v2.19.3
 
 - The deleting and finished screens are redesigned, lists use rounded cards, and checkboxes look the same everywhere.

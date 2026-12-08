@@ -25,6 +25,8 @@
   "updateFailedNetDiskHint": "更新伺服器連線失敗，通常是中國網路存取 GitHub 受阻（DNS 汙染），可直接前往作者網盤下載最新版，無需反覆重試。",
   "goNetDiskDownload": "前往網盤下載最新版",
   "updateNetDiskHint": "已開啟作者網盤，請在網盤中下載最新版安裝包。",
+  "updateNotAppliedHint": "上次自動更新沒有生效，版本仍是舊的。可以再試一次，或從網盤、官網下載安裝包覆蓋安裝。",
+  "updateWebsiteHint": "已開啟官方網站，請在下載頁取得最新版安裝包。",
   "downloadOpened": "已開啟網盤下載頁",
   "githubOpened": "已開啟 GitHub Releases",
   "portableDownloadOpened": "便攜版推薦從作者網盤下載新版 zip 後覆蓋當前目錄；GitHub Releases 可作為備用渠道。",

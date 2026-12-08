@@ -22,6 +22,11 @@ import { PortableUpdateDialog } from './settings/PortableUpdateDialog';
 import { registerPortableUpdateDebugTrigger } from '../utils/portableUpdateDebug';
 import { getDistributionChannel, type DistributionChannel } from '../api/commands';
 import { getOfficialDownloadConfig } from '../utils/downloadConfig';
+import {
+  clearPendingUpdate,
+  recordPendingUpdate,
+  takeFailedUpdateTarget,
+} from '../utils/updateRetryGuard';
 import { LIGHTC_DEFAULT_DOWNLOAD_CONFIG, LIGHTC_OFFICIAL_WEBSITE_URL } from '../config/officialLinks';
 import { useTranslation } from 'react-i18next';
 
@@ -118,6 +123,9 @@ export function UpdateModal({ autoCheck = true }: UpdateModalProps) {
   const [portableLatestVersion, setPortableLatestVersion] = useState<string | null>(null);
   const [isCheckingPortableVersion, setIsCheckingPortableVersion] = useState(false);
   const [portableCheckFailed, setPortableCheckFailed] = useState(false);
+  // 上次自动更新没装上的目标版本：安装器被拦或静默中止时，界面必须说出来，
+  // 否则用户只会看到「又提示更新」并反复重启。
+  const [failedUpdateTarget, setFailedUpdateTarget] = useState<string | null>(null);
   const [downloadConfig, setDownloadConfig] = useState({ netDiskUrl: LIGHTC_DEFAULT_DOWNLOAD_CONFIG.netDiskUrl });
   const { showToast } = useToast();
   const sourceRef = useRef<'auto' | 'manual'>('auto');
@@ -126,6 +134,13 @@ export function UpdateModal({ autoCheck = true }: UpdateModalProps) {
   useEffect(() => {
     getVersion().then(setCurrentVersion).catch(() => setCurrentVersion(t('unknown')));
   }, []);
+
+  // 拿到实际版本后核对上次更新有没有真的装进去：装上了会顺手清掉记录，
+  // 没装上就留一个标记，等更新弹窗出现时把情况直接讲明。
+  useEffect(() => {
+    if (!currentVersion) return;
+    setFailedUpdateTarget(takeFailedUpdateTarget(currentVersion));
+  }, [currentVersion]);
 
   // 便携版不能走安装器式自动更新，否则会误导用户下载并安装 NSIS 包。
   useEffect(() => {
@@ -304,6 +319,8 @@ export function UpdateModal({ autoCheck = true }: UpdateModalProps) {
     
     setStatus('downloading');
     setDownloadProgress(0);
+    // 先记下目标版本再动手：静默安装会杀掉本进程，失败的话这一行是唯一线索。
+    recordPendingUpdate(update.version);
     
     try {
       let downloaded = 0;
@@ -323,6 +340,8 @@ export function UpdateModal({ autoCheck = true }: UpdateModalProps) {
       setStatus('ready');
     } catch (error) {
       console.error('下载更新失败:', error);
+      // 下载或安装没走完，不能留着"已尝试安装"的记录，否则下次启动会误报
+      clearPendingUpdate();
       setErrorMessage(getErrorMessage(error, uiT));
       setStatus('error');
     }
@@ -428,6 +447,43 @@ export function UpdateModal({ autoCheck = true }: UpdateModalProps) {
                   </div>
                 </div>
               </div>
+
+              {/* 上次没装上：静默失败必须说出来，并直接给可用的下载渠道 */}
+              {failedUpdateTarget && (
+                <div className="mt-[1.14em] flex items-start gap-[0.57em] rounded-[0.71em] border border-[var(--color-warning)]/30 bg-[var(--color-warning)]/10 px-[0.86em] py-[0.64em]">
+                  <AlertTriangle className="mt-[0.14em] h-[0.86em] w-[0.86em] shrink-0 text-[var(--color-warning)]" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[0.79em] leading-relaxed text-[var(--text-secondary)]">
+                      {uiT('updateNotAppliedHint')}
+                    </p>
+                    <div className="mt-[0.43em] flex items-center gap-[0.57em] text-[0.79em] font-medium">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleOpenChannel(downloadConfig.netDiskUrl, 'netDiskOpened', 'updateNetDiskHint')
+                        }
+                        className="text-[var(--brand-green)] hover:underline"
+                      >
+                        {uiT('goNetDiskDownload')}
+                      </button>
+                      <span className="text-[var(--text-muted)]">·</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleOpenChannel(
+                            LIGHTC_OFFICIAL_WEBSITE_URL,
+                            'websiteOpened',
+                            'updateWebsiteHint',
+                          )
+                        }
+                        className="text-[var(--brand-green)] hover:underline"
+                      >
+                        {uiT('portableUpdateWebsite')}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* 操作按钮 */}
               <div className="mt-[1.43em] flex gap-[0.71em]">
