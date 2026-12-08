@@ -81,6 +81,12 @@ pub fn relaunch_as_admin(app: tauri::AppHandle) -> Result<bool, String> {
             return Err(format!("请求管理员权限失败（ShellExecute 返回 {}）", code));
         }
         info!("已启动管理员实例，准备退出当前进程");
+
+        // 单例插件靠命名互斥量判断重复实例：被拉起的进程一启动就会看到旧进程还握着锁，
+        // 于是把自己当成"第二个实例"转发参数后立刻退出 —— 旧进程随后也退出，两个都没了。
+        // 这里在确认新实例已拉起后主动释放锁，让它能正常启动。
+        // 注意：UAC 被取消的路径在上面已经 return，不会走到这里，单例语义不受影响。
+        tauri_plugin_single_instance::destroy(&app);
     }
 
     #[cfg(not(target_os = "windows"))]
