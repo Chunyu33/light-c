@@ -201,6 +201,9 @@ pub struct SocialFileEntry {
     pub path: String,
     /// 文件大小（字节）
     pub size: u64,
+    /// 文件修改时间（Unix 秒级时间戳）。取不到（早于 1970 / 系统错误）时记 0，
+    /// 前端把它当作「时间未知」处理：只影响时间筛选的归档，不参与清理判断。
+    pub modified_time: i64,
     /// 所属应用名称
     pub app_name: String,
     /// 文件分类
@@ -756,11 +759,12 @@ impl SocialScanner {
                 continue;
             }
 
-            // Windows 上 read_dir 已经带回文件大小，metadata 不会额外发起系统调用
+            // Windows 上 read_dir 已经带回文件大小与修改时间，metadata 不会额外发起系统调用
             if let Ok(metadata) = dir_entry.metadata() {
                 entries.push(self.build_file_entry(
                     &dir_entry.path(),
                     metadata.len(),
+                    Self::modified_time_unix(&metadata),
                     app_name,
                     base_category,
                 ));
@@ -815,6 +819,7 @@ impl SocialScanner {
         &self,
         path: &Path,
         size: u64,
+        modified_time: i64,
         app_name: &str,
         base_category: FileCategory,
     ) -> SocialFileEntry {
@@ -822,11 +827,26 @@ impl SocialScanner {
         SocialFileEntry {
             path: path.to_string_lossy().to_string(),
             size,
+            modified_time,
             app_name: app_name.to_string(),
             category,
             risk_level,
             deletable: risk_level.is_deletable(),
         }
+    }
+
+    /// 把文件修改时间转成 Unix 秒级时间戳；取不到时记 0。
+    ///
+    /// 时间筛选（Issue #116）需要每个文件的修改时间。Windows 上 read_dir 的
+    /// DirEntry::metadata 直接复用目录枚举带回的数据，取 modified 不发额外系统调用，
+    /// 所以这里是零成本字段，而不是再 stat 一遍。
+    fn modified_time_unix(metadata: &std::fs::Metadata) -> i64 {
+        metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|elapsed| elapsed.as_secs() as i64)
+            .unwrap_or(0)
     }
 
     /// 根据文件特征分类并确定风险等级
@@ -1300,6 +1320,11 @@ mod tests {
                 .all(|entry| entry.category == FileCategory::ImageVideo
                     && entry.risk_level == RiskLevel::Low),
             "分类仍由 classify_file 决定，jpg 属于图片视频"
+        );
+        // 刚写入的测试文件修改时间就是当前时刻，必须随扫描一起带出来（前端时间筛选依赖它）
+        assert!(
+            walked.entries.iter().all(|entry| entry.modified_time > 0),
+            "每个文件条目都必须记录修改时间"
         );
         // 目录统计要能反映真实遍历量：root + 3 个 group + 12 个 account
         assert_eq!(walked.directory_count, 16, "目录数 = 1 + 3 + 12");

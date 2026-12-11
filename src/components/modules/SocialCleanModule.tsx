@@ -10,6 +10,9 @@ import { createPortal } from 'react-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   MessageCircle,
   Trash2, 
   Loader2, 
@@ -21,6 +24,7 @@ import {
   FolderOpen,
   X,
   File,
+  FileX,
   ExternalLink,
   Database,
   AlertTriangle,
@@ -50,10 +54,11 @@ import {
   type RiskLevel,
   type CleanupLogEntryInput,
 } from '../../api/commands';
-import { formatSize } from '../../utils/format';
+import { formatDate, formatSize } from '../../utils/format';
 import i18n from '../../i18n';
 import { getSourceKey, getSourceLabel } from '../../utils/socialSource';
-import { applyDeletedPaths, isSelectedByDefault, resolveDeletedPaths } from '../../utils/socialScanResult';
+import { applyDeletedPaths, filterAndSortSocialFiles, isSelectedByDefault, resolveDeletedPaths } from '../../utils/socialScanResult';
+import type { SocialFileSizeFilter, SocialFileSortOrder, SocialFileTimeFilter } from '../../utils/socialScanResult';
 import type { ModuleRenderProps } from './moduleProps';
 
 // ============================================================================
@@ -75,6 +80,23 @@ const categoryColors: Record<string, { bg: string; text: string }> = {
   tempcache: { bg: 'bg-teal-500/10', text: 'text-teal-600' },
   momentscache: { bg: 'bg-cyan-500/10', text: 'text-cyan-600' },
 };
+
+/** 大小筛选档位（Issue #116）：从「全部」到 1 MB，覆盖「找出大文件」的常见粒度 */
+const SIZE_FILTER_OPTIONS: Array<{ value: SocialFileSizeFilter; labelKey: string }> = [
+  { value: 'all', labelKey: 'sizeFilterAll' },
+  { value: 'gte_100mb', labelKey: 'sizeFilterGte100mb' },
+  { value: 'gte_10mb', labelKey: 'sizeFilterGte10mb' },
+  { value: 'gte_1mb', labelKey: 'sizeFilterGte1mb' },
+];
+
+/** 时间筛选档位（Issue #116）：「最近 N 天」找新文件，「更早」找堆积已久的旧文件 */
+const TIME_FILTER_OPTIONS: Array<{ value: SocialFileTimeFilter; labelKey: string }> = [
+  { value: 'all', labelKey: 'timeFilterAll' },
+  { value: 'in_7d', labelKey: 'timeFilterIn7d' },
+  { value: 'in_30d', labelKey: 'timeFilterIn30d' },
+  { value: 'in_90d', labelKey: 'timeFilterIn90d' },
+  { value: 'before_90d', labelKey: 'timeFilterBefore90d' },
+];
 
 // 风险等级配置
 const riskLevelConfig: Record<RiskLevel, { 
@@ -1060,11 +1082,20 @@ function FileListModal({
   const parentRef = useRef<HTMLDivElement>(null);
   /** 当前筛选的来源 key 集合，空集合代表「全部」 */
   const [activeSources, setActiveSources] = useState<Set<string>>(new Set());
+  /** 大小筛选档位（Issue #116）：快速定位大文件 */
+  const [sizeFilter, setSizeFilter] = useState<SocialFileSizeFilter>('all');
+  /** 时间筛选档位（Issue #116）：快速定位堆积已久的旧文件 */
+  const [timeFilter, setTimeFilter] = useState<SocialFileTimeFilter>('all');
+  /** 排序方式：默认保持扫描顺序，点表头「修改时间 / 大小」切换 */
+  const [sortOrder, setSortOrder] = useState<SocialFileSortOrder>('default');
 
   // 关闭时清空筛选，避免下次打开还停在上一次的来源状态
   useEffect(() => {
     if (!isOpen) {
       setActiveSources(new Set());
+      setSizeFilter('all');
+      setTimeFilter('all');
+      setSortOrder('default');
     }
   }, [isOpen]);
 
@@ -1090,13 +1121,12 @@ function FileListModal({
     return Array.from(groups.values()).sort((left, right) => right.count - left.count);
   }, [files]);
 
-  // 「全部」时直接复用原数组，省掉一次无意义的拷贝
-  const visibleFiles = useMemo(() => {
-    if (activeSources.size === 0) {
-      return files;
-    }
-    return files.filter(file => activeSources.has(getSourceKey(file.app_name)));
-  }, [files, activeSources]);
+  // 来源 / 大小 / 时间三个条件与排序统一交给纯函数处理（判定逻辑在 socialScanResult.ts，
+  // 那边有单测覆盖）；万级列表一次筛选排序是毫秒级，不再做「无筛选直接复用原数组」的特例。
+  const visibleFiles = useMemo(
+    () => filterAndSortSocialFiles(files, { activeSources, sizeFilter, timeFilter, sortOrder }),
+    [files, activeSources, sizeFilter, timeFilter, sortOrder],
+  );
 
   const virtualizer = useVirtualizer({
     count: visibleFiles.length,
@@ -1111,7 +1141,7 @@ function FileListModal({
     if (parentRef.current) {
       virtualizer.scrollToOffset(0);
     }
-  }, [activeSources]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeSources, sizeFilter, timeFilter, sortOrder]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** 当前筛选下可删除的文件路径 */
   const visibleDeletablePaths = useMemo(
@@ -1145,26 +1175,40 @@ function FileListModal({
 
   const handleClearSources = useCallback(() => setActiveSources(new Set()), []);
 
+  /** 表头排序：同一列在 降序 → 升序 → 默认 之间循环，与筛选档位互不影响 */
+  const handleToggleSort = useCallback((column: 'size' | 'time') => {
+    setSortOrder(previous => {
+      const desc = column === 'size' ? 'size_desc' : 'time_desc';
+      const asc = column === 'size' ? 'size_asc' : 'time_asc';
+      if (previous === desc) {
+        return asc;
+      }
+      if (previous === asc) {
+        return 'default';
+      }
+      return desc;
+    });
+  }, []);
+
   /** 当前筛选内、且已选中的文件路径。这就是详情弹窗里删除按钮的实际作用范围。 */
   const visibleSelectedPaths = useMemo(
     () => visibleDeletablePaths.filter(path => selectedPaths.has(path)),
     [visibleDeletablePaths, selectedPaths],
   );
 
-  // 被当前筛选隐藏、但仍处于选中状态的项。它们不会被本次删除波及，但必须告知用户，
-  // 否则用户会以为「删除」等于删掉全部已选。无筛选时直接跳过整轮遍历。
+  // 被当前筛选（来源/大小/时间）隐藏、但仍处于选中状态的项。它们不会被本次删除波及，
+  // 但必须告知用户，否则用户会以为「删除」等于删掉全部已选。
+  // 直接用「可见路径集合」反查选中项：新增筛选维度时这里不用再跟着改条件。
   const hiddenSelectedCount = useMemo(() => {
-    if (activeSources.size === 0) {
-      return 0;
-    }
+    const visiblePaths = new Set(visibleFiles.map(file => file.path));
     let count = 0;
     for (const file of files) {
-      if (selectedPaths.has(file.path) && !activeSources.has(getSourceKey(file.app_name))) {
+      if (selectedPaths.has(file.path) && !visiblePaths.has(file.path)) {
         count += 1;
       }
     }
     return count;
-  }, [files, selectedPaths, activeSources]);
+  }, [files, visibleFiles, selectedPaths]);
 
   return createPortal(
     <AnimatePresence>
@@ -1201,8 +1245,10 @@ function FileListModal({
 
             {/* 来源筛选：标签可多选，再点一次已选中的标签即取消。
                 「全部」仅在存在多个来源时出现，单一来源时它和来源标签等价，显示出来反而冗余。 */}
-            <div className="px-6 py-3 flex items-center gap-3 text-xs shrink-0">
-              <div className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto">
+            {/* 来源 / 大小 / 时间筛选合并成一行（Issue #116）：两行各画一条分隔线在玻璃模式下
+                会显得格子太多，合并后靠细分隔点分组、换行自适应，不再画整行边框。 */}
+            <div className="px-6 py-3 flex items-start gap-3 text-xs shrink-0">
+              <div className="flex-1 min-w-0 flex flex-wrap items-center gap-x-2 gap-y-2">
                 {sourceGroups.length > 1 && (
                   <button
                     onClick={handleClearSources}
@@ -1231,31 +1277,110 @@ function FileListModal({
                     </button>
                   );
                 })}
+                {/* 大小/时间档位（Issue #116）：找大文件或堆积已久的旧文件；排序做在表头。
+                    与来源共用同一套 pill 样式，分组之间用细分隔点，不画整行边框。 */}
+                <span className="mx-1 h-4 w-px bg-[var(--border-default)]" />
+                <span className="text-[var(--fg-muted)]">{moduleT('social.size')}</span>
+                {SIZE_FILTER_OPTIONS.map((option) => (
+                  <button
+                    key={option.value}
+                    onClick={() => setSizeFilter(option.value)}
+                    className={`shrink-0 px-2.5 py-1 rounded-full border transition-colors ${
+                      sizeFilter === option.value
+                        ? 'bg-[var(--brand-green)] border-[var(--brand-green)] text-white'
+                        : 'bg-[var(--bg-card)] border-[var(--border-default)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                    }`}
+                  >
+                    {moduleT(`social.${option.labelKey}`)}
+                  </button>
+                ))}
+                <span className="mx-1 h-4 w-px bg-[var(--border-default)]" />
+                <span className="text-[var(--fg-muted)]">{moduleT('social.modifiedTime')}</span>
+                {TIME_FILTER_OPTIONS.map((option) => (
+                  <button
+                    key={option.value}
+                    onClick={() => setTimeFilter(option.value)}
+                    className={`shrink-0 px-2.5 py-1 rounded-full border transition-colors ${
+                      timeFilter === option.value
+                        ? 'bg-[var(--brand-green)] border-[var(--brand-green)] text-white'
+                        : 'bg-[var(--bg-card)] border-[var(--border-default)] text-[var(--fg-muted)] hover:text-[var(--fg-primary)]'
+                    }`}
+                  >
+                    {moduleT(`social.${option.labelKey}`)}
+                  </button>
+                ))}
               </div>
-              {/* 全选只覆盖当前筛选结果，避免选中界面上看不见的文件 */}
+              {/* 全选只覆盖当前筛选结果，避免选中界面上看不见的文件；
+                  档位多行换行时按钮居中，避免顶到右上角显得突兀 */}
               <button
                 onClick={handleToggleSelectAll}
                 disabled={visibleDeletablePaths.length === 0}
-                className="shrink-0 text-[var(--brand-green)] hover:underline disabled:opacity-40 disabled:no-underline disabled:cursor-not-allowed"
+                className="shrink-0 self-center text-[var(--brand-green)] hover:underline disabled:opacity-40 disabled:no-underline disabled:cursor-not-allowed"
               >
                 {allVisibleSelected ? moduleT('social.deselectAll') : moduleT('social.selectAll')}
                 {` (${visibleDeletablePaths.length.toLocaleString()})`}
               </button>
             </div>
-            <div className="px-6 py-2 bg-[var(--bg-hover)] border-b border-[var(--border-color)] flex items-center gap-4 text-xs font-medium text-[var(--text-muted)] shrink-0">
+            {/* 表头只保留分隔数据行的下边框：去掉底色带，玻璃模式下少一层「色块」感 */}
+            <div className="px-6 py-2 border-b border-[var(--border-color)] flex items-center gap-4 text-xs font-medium text-[var(--text-muted)] shrink-0">
               <span className="w-8"></span>
               <span className="w-8 text-center">#</span>
               <span className="w-6"></span>
               <span className="w-16">{moduleT('social.source')}</span>
               <span className="flex-1">{moduleT('social.path')}</span>
               <span className="w-20">{moduleT('social.riskHeader')}</span>
-              <span className="w-20 text-right">{moduleT('social.size')}</span>
+              {/* 修改时间/大小两列的表头可点击排序（Issue #116）：图标即状态——
+                  双向箭头＝可排序但未激活，单向上/下箭头＝升/降序，当前列用品牌色高亮 */}
+              <button
+                onClick={() => handleToggleSort('time')}
+                title={moduleT('social.sortByModifiedTime')}
+                className={`w-28 shrink-0 flex items-center gap-1 text-left transition-colors ${
+                  sortOrder === 'time_desc' || sortOrder === 'time_asc'
+                    ? 'text-[var(--brand-green)]'
+                    : 'hover:text-[var(--fg-primary)]'
+                }`}
+              >
+                {moduleT('social.modifiedTime')}
+                {sortOrder === 'time_desc' ? (
+                  <ArrowDown className="w-3 h-3" />
+                ) : sortOrder === 'time_asc' ? (
+                  <ArrowUp className="w-3 h-3" />
+                ) : (
+                  <ArrowUpDown className="w-3 h-3 opacity-40" />
+                )}
+              </button>
+              <button
+                onClick={() => handleToggleSort('size')}
+                title={moduleT('social.sortBySize')}
+                className={`w-20 shrink-0 flex items-center justify-end gap-1 transition-colors ${
+                  sortOrder === 'size_desc' || sortOrder === 'size_asc'
+                    ? 'text-[var(--brand-green)]'
+                    : 'hover:text-[var(--fg-primary)]'
+                }`}
+              >
+                {moduleT('social.size')}
+                {sortOrder === 'size_desc' ? (
+                  <ArrowDown className="w-3 h-3" />
+                ) : sortOrder === 'size_asc' ? (
+                  <ArrowUp className="w-3 h-3" />
+                ) : (
+                  <ArrowUpDown className="w-3 h-3 opacity-40" />
+                )}
+              </button>
               <span className="w-16"></span>
             </div>
             <div ref={parentRef} className="flex-1 overflow-auto">
               {visibleFiles.length === 0 ? (
-                <div className="h-full flex items-center justify-center text-xs text-[var(--fg-muted)]">
-                  {moduleT('social.emptyDesc')}
+                // 空结果改用公共 EmptyState 占位（compact 档适配弹窗高度）：
+                // 空列表大多是筛选条件的产物，文案引导「换条件」而不是单纯说没数据
+                <div className="h-full flex items-stretch p-4">
+                  <EmptyState
+                    compact
+                    icon={FileX}
+                    title={moduleT('social.filterEmptyTitle')}
+                    description={moduleT('social.filterEmptyDesc')}
+                    className="w-full"
+                  />
                 </div>
               ) : (
                 <div style={{ height: `${virtualizer.getTotalSize()}px`, width: '100%', position: 'relative' }}>
@@ -1383,6 +1508,10 @@ const VirtualFileRow = memo(function VirtualFileRow({ index, file, isSelected, o
         {getSocialRiskLabel(moduleT, file.risk_level)}
       </span>
       
+      {/* 修改时间：时间筛选与排序的判据，展示出来用户才能核对结果（Issue #116） */}
+      <span className="w-28 shrink-0 tabular-nums text-[var(--fg-muted)]" title={file.modified_time > 0 ? formatDate(file.modified_time) : undefined}>
+        {file.modified_time > 0 ? formatDate(file.modified_time) : moduleT('social.unknownTime')}
+      </span>
       <span className={`w-20 text-right font-medium tabular-nums ${isCritical ? 'text-red-600' : 'text-emerald-600'}`}>
         {formatSize(file.size)}
       </span>

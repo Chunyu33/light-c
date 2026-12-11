@@ -487,6 +487,8 @@ export interface SocialFileEntry {
   path: string;
   /** 鏂囦欢澶у皬锛堝瓧鑺傦級 */
   size: number;
+  /** 文件修改时间（Unix 秒级时间戳，0 表示取不到，前端按时间未知处理） */
+  modified_time: number;
   /** 鎵€灞炲簲鐢ㄥ悕绉?*/
   app_name: string;
   /** 鏂囦欢鍒嗙被 */

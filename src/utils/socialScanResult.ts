@@ -11,6 +11,8 @@
 // ============================================================================
 
 import type { SocialCategoryStats, SocialFileEntry, SocialScanResult } from '../api/commands';
+import { sortFilesBySizeOrTime, type FileListSortOrder } from './fileSort';
+import { getSourceKey } from './socialSource';
 
 /**
  * 扫描结束后是否**默认勾选**某个文件。
@@ -130,4 +132,94 @@ export function resolveDeletedPaths(
 
   const failedPaths = new Set((deleteResult.failed_files ?? []).map(item => item.path));
   return new Set(requestedPaths.filter(path => !failedPaths.has(path)));
+}
+
+// ============================================================================
+// 文件列表筛选与排序（Issue #116：按文件时间、大小筛选）
+//
+// 详情弹窗里的文件动辄上千个，用户需要「找出大文件 / 找出很久以前的文件」。
+// 这里把来源、大小、时间三个筛选条件和排序收成纯函数：
+// 组件只负责维护筛选状态，判定逻辑全部在这单测覆盖。
+// ============================================================================
+
+/** 大小筛选档位（单选）：all 之外的成员对应「不小于」的最小字节数 */
+export type SocialFileSizeFilter = 'all' | 'gte_100mb' | 'gte_10mb' | 'gte_1mb';
+
+/** 时间筛选档位（单选）：in_* 表示修改时间距今不超过对应天数，before_90d 表示更早 */
+export type SocialFileTimeFilter = 'all' | 'in_7d' | 'in_30d' | 'in_90d' | 'before_90d';
+
+/** 排序方式；语义与通用文件排序（fileSort.ts）一致，别名导出保持模块内命名习惯 */
+export type SocialFileSortOrder = FileListSortOrder;
+
+/** 大小档位对应的最小字节数 */
+const SIZE_FILTER_MIN_BYTES: Record<Exclude<SocialFileSizeFilter, 'all'>, number> = {
+  gte_100mb: 100 * 1024 * 1024,
+  gte_10mb: 10 * 1024 * 1024,
+  gte_1mb: 1024 * 1024,
+};
+
+/** 「最近 N 天」档位对应的天数 */
+const RECENT_FILTER_DAYS: Record<'in_7d' | 'in_30d' | 'in_90d', number> = {
+  in_7d: 7,
+  in_30d: 30,
+  in_90d: 90,
+};
+
+/** 「更早」档位的分界天数；与 RECENT_FILTER_DAYS 的最大档保持同一口径 */
+const OLDER_FILTER_DAYS = 90;
+
+const DAY_SECONDS = 86_400;
+
+/** 详情弹窗的整套筛选条件 */
+export interface SocialFileListFilters {
+  /** 来源 key 集合，空集合代表「全部来源」 */
+  activeSources: Set<string>;
+  sizeFilter: SocialFileSizeFilter;
+  timeFilter: SocialFileTimeFilter;
+  sortOrder: SocialFileSortOrder;
+}
+
+/**
+ * 按来源 / 大小 / 时间筛选并排序文件列表，供详情弹窗使用，各条件是「与」关系。
+ *
+ * `now` 只为测试注入当前时刻，生产代码不用传。
+ * 修改时间未知（<= 0）的文件不进「最近 N 天」也进不了「更早」——
+ * 替后端猜时间等于编数据，让它只出现在「全部时间」里更诚实。
+ */
+export function filterAndSortSocialFiles(
+  files: SocialFileEntry[],
+  filters: SocialFileListFilters,
+  now: number = Date.now(),
+): SocialFileEntry[] {
+  const minSize = filters.sizeFilter === 'all' ? 0 : SIZE_FILTER_MIN_BYTES[filters.sizeFilter];
+  // modified_time 是秒级时间戳，而调用方传入的 now（默认 Date.now()）是毫秒：
+  // 边界必须先换算成秒，否则「最近 N 天」会永远为空、「更早」会把新文件也放进来。
+  const nowSec = Math.floor(now / 1000);
+  // 「最近 N 天」的下界时间戳；undefined 表示当前档位不做这个限制
+  const recentSince = filters.timeFilter in RECENT_FILTER_DAYS
+    ? nowSec - RECENT_FILTER_DAYS[filters.timeFilter as keyof typeof RECENT_FILTER_DAYS] * DAY_SECONDS
+    : undefined;
+  // 「更早」的上界时间戳
+  const olderBefore = filters.timeFilter === 'before_90d'
+    ? nowSec - OLDER_FILTER_DAYS * DAY_SECONDS
+    : undefined;
+
+  const visible = files.filter((file) => {
+    if (filters.activeSources.size > 0 && !filters.activeSources.has(getSourceKey(file.app_name))) {
+      return false;
+    }
+    if (file.size < minSize) {
+      return false;
+    }
+    if (recentSince !== undefined && file.modified_time < recentSince) {
+      return false;
+    }
+    if (olderBefore !== undefined && (file.modified_time <= 0 || file.modified_time >= olderBefore)) {
+      return false;
+    }
+    return true;
+  });
+
+  // 排序语义（含「时间未知恒排最后」）在 fileSort.ts 统一维护，这里不再自带比较器
+  return sortFilesBySizeOrTime(visible, filters.sortOrder, (file) => file.modified_time);
 }
