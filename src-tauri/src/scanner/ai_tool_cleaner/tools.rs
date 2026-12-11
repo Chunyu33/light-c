@@ -285,6 +285,37 @@ pub(super) fn build_specs(
             extra_cleanable_prefixes: &[],
         },
         ToolSpec {
+            // Qoder 的国内版（原通义灵码全家桶，Issue #114）。目录是阿里云官方 FAQ 披露的：
+            // `~/.qodercn` 是服务目录（bin/版本号），`AppData/Local/.qodercn` 放 config.json。
+            // `.lingma` 是旧插件版的同构位置，两者可能同时残留，一并给候选。
+            // bin 运行时与凭据不会命中白名单，能清的只有 cache/log 类子目录。
+            id: "qoder-cn",
+            name: "Qoder CN",
+            roots: vec![
+                user_profile.join(".qodercn"),
+                local_appdata.join(".qodercn"),
+                user_profile.join(".lingma"),
+                local_appdata.join(".lingma"),
+            ],
+            extra_cleanable_names: &[],
+            extra_cleanable_prefixes: &[],
+        },
+        ToolSpec {
+            // 讯飞的桌面 AI 助手（Issue #114 里写的 "Lommy" 是笔误，产品名 Loomy）。
+            // Electron 系桌面应用：Roaming/Local 按惯例给候选，`.loomy` 覆盖
+            // agent 数据放 home 点目录的可能。没装时目录不存在自动不显示；
+            // 目录不对的后果同样只是不显示，不会误删。
+            id: "loomy",
+            name: "Loomy",
+            roots: vec![
+                appdata.join("Loomy"),
+                local_appdata.join("Loomy"),
+                user_profile.join(".loomy"),
+            ],
+            extra_cleanable_names: &[],
+            extra_cleanable_prefixes: &[],
+        },
+        ToolSpec {
             // GitHub Copilot CLI 的家目录；会话与凭据是文件或非白名单目录，不会命中
             id: "copilot",
             name: "Copilot CLI",
