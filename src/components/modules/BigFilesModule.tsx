@@ -6,9 +6,9 @@ import { buildItemQuestion } from '../ai/aiQuestions';
 // 在仪表盘中展示大文件扫描和清理功能
 // ============================================================================
 
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FileBox, Trash2, FileWarning, FolderOpen, Copy, StopCircle, Search } from 'lucide-react';
+import { FileBox, Trash2, FileWarning, FolderOpen, Copy, StopCircle, Search, ArrowDown, ArrowUp, ArrowUpDown, Loader2 } from 'lucide-react';
 import { Checkbox } from '../ui/Checkbox';
 import { ScanTimingPopover } from '../ScanTimingPopover';
 import { AdminRequiredHint } from '../AdminRequiredHint';
@@ -31,6 +31,7 @@ import { useModuleDashboard } from '../../contexts/DashboardContext';
 import { useSettings } from '../../contexts';
 import { scanLargeFiles, cancelLargeFileScan, deleteFiles, openInFolder, recordCleanupAction, type CleanupLogEntryInput } from '../../api/commands';
 import { formatSize, formatDate, getRiskLevelColor, getRiskLevelBgColor, getRiskLevelKey } from '../../utils/format';
+import { sortFilesBySizeOrTime, type FileListSortOrder } from '../../utils/fileSort';
 import { openSearchUrl } from '../../utils/searchEngine';
 import type { LargeFileEntry, LargeFileScanProgress } from '../../types';
 import type { ModuleRenderProps } from './moduleProps';
@@ -83,6 +84,29 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
 
   // 本地状态
   const [files, setFiles] = useState<LargeFileEntry[]>([]);
+  /** 列头排序方式：默认保持后端返回顺序（Top N 本就按大小降序收集） */
+  const [sortOrder, setSortOrder] = useState<FileListSortOrder>('default');
+
+  // 排序只重排本地 Top N（默认 50 条，设置上限 500），毫秒级开销；入参数组不改
+  const sortedFiles = useMemo(
+    () => sortFilesBySizeOrTime(files, sortOrder, (file) => file.modified),
+    [files, sortOrder],
+  );
+
+  /** 列头排序：同一列在 降序 → 升序 → 默认 之间循环，语义与社交专清详情弹窗一致 */
+  const toggleSort = useCallback((column: 'size' | 'time') => {
+    setSortOrder(previous => {
+      const desc = column === 'size' ? 'size_desc' : 'time_desc';
+      const asc = column === 'size' ? 'size_asc' : 'time_asc';
+      if (previous === desc) {
+        return asc;
+      }
+      if (previous === asc) {
+        return 'default';
+      }
+      return desc;
+    });
+  }, []);
   // 接入 AI 助手（只读）：只给摘要，不提供操作动作。
   useAiModuleBridge('big-files', {
     // 只读：单条详情。itemId 是 read_items 行首的完整路径。
@@ -124,7 +148,8 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
   });
 
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
-  const [currentPath, setCurrentPath] = useState('');
+  // 扫描路径只写不读：表头不再展示路径（实现细节），保留事件监听以免后续需要
+  const [, setCurrentPath] = useState('');
   const [scanBackend, setScanBackend] = useState(''); // "mft" | "walkdir"
 
   // 复制路径比打开文件更适合清理列表：用户可以先在其他工具中确认文件用途，再决定是否删除。
@@ -139,7 +164,8 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
   const [scanStage, setScanStage] = useState('');
   const [scanDetail, setScanDetail] = useState('');
   const [backendElapsedMs, setBackendElapsedMs] = useState(0);
-  const [scannedCount, setScannedCount] = useState(0);
+  // 已扫描计数只写不读：表头不再展示计数（ModuleCard 顶部已有文件总数）
+  const [, setScannedCount] = useState(0);
   const [scanElapsed, setScanElapsed] = useState(0);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -403,7 +429,6 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
   const localizedScanStage = scanStage
     ? t(`bigFilesStages.${scanStage}`, { defaultValue: t('bigFiles.detecting') })
     : t('bigFiles.detecting');
-  const displayScanPath = /^[A-Za-z]:[\\/]/.test(currentPath) ? currentPath : '';
   const driveSelector = (
     <div className="flex items-center gap-2 shrink-0" onClick={(event) => event.stopPropagation()}>
       <DriveSelect
@@ -502,34 +527,66 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
           {/* 非管理员时退回常规遍历（几十秒 vs 几秒）。只说「可加速」——不提权也能扫完。 */}
           <AdminRequiredHint className="mx-4 mt-3" variant="performance" />
 
-          {/* 扫描进度 + 引擎 + 时长（扫描中 & 扫描完成后都显示） */}
-          {(isScanning || scanBackend) && (displayScanPath || localizedScanStage) && (
-            <div className={`px-4 py-2 border-b border-[var(--border-default)] text-xs flex items-center gap-2 ${
-              scanBackend === 'mft' ? 'bg-[var(--brand-green-10)]' : 'bg-emerald-500/5'
-            }`}>
-              {/* 左边这段必须单独包一层：truncate 带 overflow-hidden，会把浮层裁掉 */}
-              <div className="truncate flex items-center gap-3 min-w-0 flex-1">
-                <span className="truncate text-[var(--fg-muted)]">{isScanning ? t('bigFiles.scanningPrefix') : t('bigFiles.scanCompletedPrefix')} {localizedScanStage}{displayScanPath ? ` · ${displayScanPath}` : ''}</span>
-                {scanBackend && (
-                  <span className={`shrink-0 text-[0.71rem] px-1.5 py-0.5 rounded font-medium ${
-                    scanBackend === 'mft'
-                      ? 'bg-[var(--brand-green)] text-white'
-                      : 'bg-[var(--bg-hover)] text-[var(--text-muted)]'
-                  }`}>
-                    {scanBackend === 'mft' ? t('bigFiles.mftFullScan') : t('bigFiles.normalScan')}
-                  </span>
-                )}
-                <span className="shrink-0 text-[var(--fg-faint)]">{t('fileCount', { count: scannedCount.toLocaleString() })}</span>
-                {scanStage && scanBackend === 'mft' && (
-                  <span className="shrink-0 text-[var(--fg-faint)]">{localizedScanStage}</span>
-                )}
-                {displayElapsedSeconds > 0 && (
-                  <span className="shrink-0 text-[var(--fg-faint)]">{displayElapsedSeconds}s</span>
+          {/* 列表表头：仅在有结果时出现（files.length === 0 的扫描中状态由下方大进度块负责，
+              两者互斥，避免同一时刻两个 loading）；扫描中左侧显示当前阶段，扫完只留列名。
+              不再展示扫描模式（MFT/常规）、计数与路径——引擎是实现细节，
+              用户只关心结果与耗时；大小/修改时间可点击排序（图标语义与社交专清弹窗一致）；
+              扫描耗时与耗时明细固定在表头最右。 */}
+          {files.length > 0 && (
+            <div className="px-4 py-2 border-b border-[var(--border-color)] flex items-center gap-3 text-xs shrink-0">
+              <div className="flex-1 min-w-0 flex items-center gap-2 text-[var(--text-muted)]">
+                {isScanning && (
+                  <>
+                    <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                    <span className="truncate">{localizedScanStage}</span>
+                  </>
                 )}
               </div>
-              {/* 阶段的关键数字（后端给的原文）：默认收起，点秒表才看 —— 发版后这里只留一个图标 */}
+              <button
+                onClick={() => toggleSort('size')}
+                title={t('bigFiles.sortBySize')}
+                className={`shrink-0 flex items-center gap-1 transition-colors ${
+                  sortOrder === 'size_desc' || sortOrder === 'size_asc'
+                    ? 'text-[var(--brand-green)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {t('bigFiles.sizeColumn')}
+                {sortOrder === 'size_desc' ? (
+                  <ArrowDown className="w-3 h-3" />
+                ) : sortOrder === 'size_asc' ? (
+                  <ArrowUp className="w-3 h-3" />
+                ) : (
+                  <ArrowUpDown className="w-3 h-3 opacity-40" />
+                )}
+              </button>
+              <button
+                onClick={() => toggleSort('time')}
+                title={t('bigFiles.sortByModifiedTime')}
+                className={`shrink-0 flex items-center gap-1 transition-colors ${
+                  sortOrder === 'time_desc' || sortOrder === 'time_asc'
+                    ? 'text-[var(--brand-green)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {t('bigFiles.modifiedTimeColumn')}
+                {sortOrder === 'time_desc' ? (
+                  <ArrowDown className="w-3 h-3" />
+                ) : sortOrder === 'time_asc' ? (
+                  <ArrowUp className="w-3 h-3" />
+                ) : (
+                  <ArrowUpDown className="w-3 h-3 opacity-40" />
+                )}
+              </button>
+              {displayElapsedSeconds > 0 && (
+                <span className="shrink-0 text-[var(--fg-faint)] tabular-nums">
+                  {t('bigFiles.scanElapsed', { time: `${displayElapsedSeconds}s` })}
+                </span>
+              )}
+              {/* 耗时明细：默认收起，点秒表才看；靠近右边缘用 right 对齐防溢出 */}
               <ScanTimingPopover
                 groups={scanDetail ? [{ title: '', rows: [], note: scanDetail }] : []}
+                align="right"
               />
             </div>
           )}
@@ -569,7 +626,7 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
               通栏实线/渐隐 hairline 都会把半透明列表切成"色带" */}
           {files.length > 0 && (
             <div>
-              {files.map((file, index) => {
+              {sortedFiles.map((file, index) => {
                 const riskLevel = file.risk_level;
                 const isSelected = selectedFiles.has(file.path);
                 const isLocked = riskLevel >= 4; // 后端风险等级 >= 4，锁定不可删除
