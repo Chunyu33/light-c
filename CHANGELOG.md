@@ -4,6 +4,13 @@ English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 
 Older release notes live on the [GitHub Releases page](https://github.com/evanlau/LightC/releases).
 
+## v2.19.5
+
+- Large files can be excluded: one click hides a file from every future scan, and the list at the top of the module lets you undo it anytime.
+- The large-files list now shows scan status in the header, sorts by size or modified time on click, and displays the scan time next to it.
+- The social cleanup file list can be filtered and sorted by size and time, so finding big files in chats is much faster.
+- AI tool cleanup now recognizes Qoder CN and Loomy.
+
 ## v2.19.4
 
 - Fixed the app closing without reopening after a restart with administrator rights.
