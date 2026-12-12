@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use tauri::{Emitter, Window};
 use walkdir::WalkDir;
 
+use crate::scanner::big_file_exclusions::{self, ExclusionMatcher};
+
 #[cfg(target_os = "windows")]
 pub(crate) const CLOUD_PLACEHOLDER_ATTRIBUTES: u32 = 0x0004_0000 // FILE_ATTRIBUTE_RECALL_ON_OPEN
     | 0x0040_0000; // FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
@@ -115,6 +117,14 @@ pub fn scan(
 
         log::info!("开始扫描大文件: {} (Top {})", root, top_n);
 
+        // 排除名单在扫描开始时读一次，两个引擎共用同一份匹配器（MFT / WalkDir 口径必须一致）。
+        // 读失败只降级为空名单 —— 配置损坏不该让整个扫描失败；名单为空时 matches 直接短路。
+        let exclusion_entries = big_file_exclusions::list_entries().unwrap_or_else(|error| {
+            log::warn!("读取大文件排除名单失败，本轮不排除任何路径: {}", error);
+            Vec::new()
+        });
+        let exclusion_matcher = ExclusionMatcher::from_entries(&exclusion_entries);
+
         // ========================================================================
         // 尝试 MFT 全量直读引擎（管理员 + NTFS 时秒级完成）
         // ========================================================================
@@ -169,6 +179,7 @@ pub fn scan(
                 match crate::scanner::big_files_engine::mft_bigfiles::scan_top_files_via_mft(
                     top_n,
                     drive_letter,
+                    &exclusion_matcher,
                     |progress| {
                         let _ = window.emit(
                             "large-file-scan:progress",
@@ -240,6 +251,10 @@ pub fn scan(
             .into_iter()
             .filter_entry(|e| {
                 if e.file_type().is_dir() {
+                    // 命中排除规则的目录直接剪枝：整棵子树都不用再遍历（只有用户排除目录时才起作用）。
+                    if exclusion_matcher.matches(&e.path().to_string_lossy()) {
+                        return false;
+                    }
                     let name = e.file_name().to_string_lossy().to_lowercase();
                     if name == "$recycle.bin" || name == "system volume information" {
                         return false;
@@ -272,6 +287,11 @@ pub fn scan(
 
             let path = entry.path().to_path_buf();
             let path_str = path.to_string_lossy().to_string();
+
+            // 排除判定放在 metadata 之前：命中就不必再取一次文件属性，省一次系统调用。
+            if exclusion_matcher.matches(&path_str) {
+                continue;
+            }
 
             if let Ok(metadata) = entry.metadata() {
                 if is_cloud_placeholder(&metadata) {

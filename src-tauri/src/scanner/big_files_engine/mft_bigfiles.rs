@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use log::info;
 
+use crate::scanner::big_file_exclusions::ExclusionMatcher;
 use crate::scanner::big_files::{
     compute_file_risk_level, compute_source_label, is_cancelled, LargeFileEntry,
 };
@@ -50,6 +51,7 @@ fn is_system_path(path: &str) -> bool {
 pub fn scan_top_files_via_mft(
     top_n: usize,
     drive_letter: char,
+    exclusions: &ExclusionMatcher,
     progress_cb: impl Fn(MftBigFileProgress) + Sync,
 ) -> Result<Vec<LargeFileEntry>, String> {
     let t0 = Instant::now();
@@ -167,13 +169,15 @@ pub fn scan_top_files_via_mft(
     let record_count = records.len();
     drop(records);
 
-    // ---------- Step 4: 系统目录过滤 + TopN ----------
+    // ---------- Step 4: 系统目录 / 排除名单过滤 + TopN ----------
+    // 过滤必须发生在取 TopN 之前：若留到最后再剔，被排除的那几条会白占名额，
+    // 用户排除掉前几名（hiberfil.sys、pagefile.sys 这类）后列表不会补上第 51 名。
     let mut top: BinaryHeap<Reverse<(u64, u64)>> = BinaryHeap::with_capacity(top_n + 1);
     for (size, mft_id, _) in &candidates {
         let Some(path) = paths.get(mft_id) else {
             continue;
         };
-        if is_system_path(path) {
+        if is_system_path(path) || exclusions.matches(path) {
             continue;
         }
         top.push(Reverse((*size, *mft_id)));

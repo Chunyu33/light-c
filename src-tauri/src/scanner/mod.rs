@@ -2,6 +2,7 @@
 // 扫描器模块 - 负责扫描Windows系统中的垃圾文件
 // ============================================================================
 
+pub(crate) mod big_file_exclusions;
 pub(crate) mod big_files;
 pub(crate) mod big_files_engine;
 mod categories;

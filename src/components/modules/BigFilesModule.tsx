@@ -8,7 +8,8 @@ import { buildItemQuestion } from '../ai/aiQuestions';
 
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FileBox, Trash2, FileWarning, FolderOpen, Copy, StopCircle, Search, ArrowDown, ArrowUp, ArrowUpDown, Loader2 } from 'lucide-react';
+import { FileBox, Trash2, FileWarning, FolderOpen, Copy, StopCircle, Search, ArrowDown, ArrowUp, ArrowUpDown, Loader2, EyeOff } from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { Checkbox } from '../ui/Checkbox';
 import { ScanTimingPopover } from '../ScanTimingPopover';
 import { AdminRequiredHint } from '../AdminRequiredHint';
@@ -29,7 +30,18 @@ import {
 } from '../ui/DriveSelect';
 import { useModuleDashboard } from '../../contexts/DashboardContext';
 import { useSettings } from '../../contexts';
-import { scanLargeFiles, cancelLargeFileScan, deleteFiles, openInFolder, recordCleanupAction, type CleanupLogEntryInput } from '../../api/commands';
+import {
+  scanLargeFiles,
+  cancelLargeFileScan,
+  deleteFiles,
+  openInFolder,
+  recordCleanupAction,
+  listBigFileExclusions,
+  addBigFileExclusion,
+  removeBigFileExclusion,
+  type BigFileExclusionEntry,
+  type CleanupLogEntryInput,
+} from '../../api/commands';
 import { formatSize, formatDate, getRiskLevelColor, getRiskLevelBgColor, getRiskLevelKey } from '../../utils/format';
 import { sortFilesBySizeOrTime, type FileListSortOrder } from '../../utils/fileSort';
 import { openSearchUrl } from '../../utils/searchEngine';
@@ -107,6 +119,28 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
       return desc;
     });
   }, []);
+
+  /** 排除名单：挂载时读一次，加入/移除时本地同步；扫描侧由后端自己读同一份文件。 */
+  const [exclusions, setExclusions] = useState<BigFileExclusionEntry[]>([]);
+  const [isExclusionPanelOpen, setIsExclusionPanelOpen] = useState(false);
+  /** 正在提交排除的路径：只锁某一行，避免整张列表不可点。 */
+  const [pendingExclusionPath, setPendingExclusionPath] = useState<string | null>(null);
+
+  // 名单读失败不打扰用户：最坏的后果只是"少显示几条"，扫描本身照常进行。
+  useEffect(() => {
+    let active = true;
+    listBigFileExclusions()
+      .then((entries) => {
+        if (active) setExclusions(entries);
+      })
+      .catch((error) => {
+        console.warn('读取大文件排除名单失败:', error);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // 接入 AI 助手（只读）：只给摘要，不提供操作动作。
   useAiModuleBridge('big-files', {
     // 只读：单条详情。itemId 是 read_items 行首的完整路径。
@@ -139,11 +173,16 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
         .slice(0, 3)
         .map((file) => `${file.source_label || '未知来源'} ${formatSize(file.size)}`)
         .join('、');
+      // 名单非空时说明一句，否则用户会疑惑"为什么这些文件不见了"。
+      const excludedLine = exclusions.length > 0
+        ? `已排除 ${exclusions.length} 个路径，它们不会出现在扫描结果里。`
+        : '';
       return [
         `共 ${files.length} 个大文件，合计 ${formatSize(totalSize)}；`,
         `当前已勾选 ${selectedFiles.size} 个。`,
         `最大的三个：${topThree}。`,
-      ].join('');
+        excludedLine,
+      ].filter(Boolean).join('');
     },
   });
 
@@ -330,6 +369,65 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
     }
   }, [selectedFiles.size, files]);
 
+  // 加入排除名单：本次立即从结果里移除（不必重扫），下次扫描由后端直接跳过。
+  const handleExcludeFile = useCallback(async (path: string) => {
+    if (pendingExclusionPath) return;
+    setPendingExclusionPath(path);
+
+    try {
+      const entry = await addBigFileExclusion(path);
+      setExclusions((prev) =>
+        prev.some((item) => item.path === entry.path) ? prev : [...prev, entry]
+      );
+
+      // 行内移除后要同步三处状态：列表、选中集、卡片头部的合计。
+      // 少同步任何一处，就会出现"清理选中 N 个"里还挂着一个已经排除掉的路径。
+      const nextFiles = files.filter((file) => file.path !== path);
+      setFiles(nextFiles);
+      setSelectedFiles((prev) => {
+        if (!prev.has(path)) return prev;
+        const next = new Set(prev);
+        next.delete(path);
+        return next;
+      });
+      updateModuleState('bigFiles', {
+        fileCount: nextFiles.length,
+        totalSize: nextFiles.reduce((sum, file) => sum + file.size, 0),
+      });
+
+      showToast({
+        type: 'success',
+        title: t('bigFiles.excludeSuccess'),
+        description: t('bigFiles.excludeSuccessDesc'),
+      });
+    } catch (error) {
+      console.error('加入大文件排除名单失败:', error);
+      showToast({
+        type: 'error',
+        title: t('bigFiles.exclusionOpFailed'),
+        description: String(error),
+      });
+    } finally {
+      setPendingExclusionPath(null);
+    }
+  }, [pendingExclusionPath, files, updateModuleState, showToast, t]);
+
+  // 从名单移除：当前列表是上一轮扫描的产物，不擅自改它，让用户重扫更可预期。
+  const handleRemoveExclusion = useCallback(async (path: string) => {
+    try {
+      await removeBigFileExclusion(path);
+      setExclusions((prev) => prev.filter((item) => item.path !== path));
+      showToast({ type: 'success', title: t('bigFiles.exclusionRemoved') });
+    } catch (error) {
+      console.error('移除大文件排除项失败:', error);
+      showToast({
+        type: 'error',
+        title: t('bigFiles.exclusionOpFailed'),
+        description: String(error),
+      });
+    }
+  }, [showToast, t]);
+
   // 执行删除
   const handleDelete = useCallback(async () => {
     const paths = Array.from(selectedFiles);
@@ -484,6 +582,23 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
                 {t('stop')}
               </button>
             )}
+            {/* 名单为空就不占头部空间；但面板开着时必须保留入口，
+                否则删掉最后一项后面板会留在展开态、用户没有地方收起它 */}
+            {(exclusions.length > 0 || isExclusionPanelOpen) && (
+              <button
+                onClick={() => setIsExclusionPanelOpen((open) => !open)}
+                aria-expanded={isExclusionPanelOpen}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                  isExclusionPanelOpen
+                    ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                    : 'bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+                {t('bigFiles.exclusionList')}
+                <span className="tabular-nums">{exclusions.length}</span>
+              </button>
+            )}
           </>
         }
         allowStickyContent
@@ -523,6 +638,50 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
               </button>
             </ModuleOperationToolbar>
           )}
+
+          {/* 排除名单内联面板：名单本质是"一串路径"，再套一层弹窗只是多一次点击和多一层遮挡。
+              折叠动画沿用项目统一的 height 0→auto（0.24s）。 */}
+          <AnimatePresence initial={false}>
+            {isExclusionPanelOpen && (
+              <motion.div
+                key="big-files-exclusions"
+                className="overflow-hidden"
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: 'auto', opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <div className="border-b border-[var(--border-color)] px-4 py-3">
+                  <p className="text-xs text-[var(--text-muted)]">{t('bigFiles.exclusionListDesc')}</p>
+                  {exclusions.length === 0 ? (
+                    <p className="py-3 text-center text-xs text-[var(--fg-muted)]">
+                      {t('bigFiles.exclusionListEmpty')}
+                    </p>
+                  ) : (
+                    <div className="mt-2 space-y-1.5">
+                      {exclusions.map((entry) => (
+                        <div
+                          key={entry.path}
+                          className="flex items-center gap-2 rounded-lg bg-[var(--bg-hover)] px-2.5 py-2"
+                        >
+                          <p className="min-w-0 flex-1 truncate text-xs text-[var(--text-primary)]" title={entry.path}>
+                            {entry.path}
+                          </p>
+                          <button
+                            onClick={() => void handleRemoveExclusion(entry.path)}
+                            className="shrink-0 rounded p-1 text-[var(--fg-muted)] transition-colors hover:bg-[var(--bg-active)] hover:text-[var(--color-danger)]"
+                            title={t('bigFiles.removeFromExclusion')}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* 非管理员时退回常规遍历（几十秒 vs 几秒）。只说「可加速」——不提权也能扫完。 */}
           <AdminRequiredHint className="mx-4 mt-3" variant="performance" />
@@ -729,6 +888,19 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
                   title={t('copyFilePath')}
                       >
                         <Copy className="w-4 h-4" />
+                      </button>
+                      {/* 排除：连锁定项（风险 >= 4、不可选）也允许排除 —— "删不了但不想再看见它"
+                          恰恰是这个按钮最主要的用途。 */}
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleExcludeFile(file.path);
+                        }}
+                        disabled={pendingExclusionPath === file.path}
+                        className="p-1.5 hover:bg-[var(--bg-hover)] rounded-lg transition text-[var(--fg-muted)] hover:text-emerald-600 disabled:opacity-40 disabled:cursor-not-allowed"
+                        title={t('bigFiles.excludeFromScan')}
+                      >
+                        <EyeOff className="w-4 h-4" />
                       </button>
                     </div>
                   </div>

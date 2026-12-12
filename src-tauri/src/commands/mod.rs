@@ -9,6 +9,7 @@
 mod ai;
 mod ai_models;
 mod app;
+mod big_file_exclusions;
 pub mod data;
 mod delete;
 mod disk;
@@ -31,6 +32,7 @@ mod verify;
 pub use ai::*;
 pub use ai_models::*;
 pub use app::*;
+pub use big_file_exclusions::*;
 pub use data::*;
 pub use delete::*;
 pub use disk::*;

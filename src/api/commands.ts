@@ -246,6 +246,31 @@ export async function cancelLargeFileScan(): Promise<void> {
 }
 
 /**
+ * 大文件排除名单条目。
+ * path 是扫描结果里的原始路径（不是 canonicalize 后的路径），
+ * 后端按"忽略大小写 + 反斜杠边界"比较，因此前端只管原样回传即可。
+ */
+export interface BigFileExclusionEntry {
+  path: string;
+  addedAt: string;
+}
+
+/** 读取大文件扫描的排除名单 */
+export async function listBigFileExclusions(): Promise<BigFileExclusionEntry[]> {
+  return invoke<BigFileExclusionEntry[]>('list_big_file_exclusions');
+}
+
+/** 把扫描结果中的路径加入排除名单，之后的扫描不再返回它 */
+export async function addBigFileExclusion(path: string): Promise<BigFileExclusionEntry> {
+  return invoke<BigFileExclusionEntry>('add_big_file_exclusion', { path });
+}
+
+/** 从排除名单移除，下次扫描会重新出现 */
+export async function removeBigFileExclusion(path: string): Promise<void> {
+  return invoke<void>('remove_big_file_exclusion', { path });
+}
+
+/**
  * 鍦ㄦ枃浠惰祫婧愮鐞嗗櫒涓墦寮€鏂囦欢鎵€鍦ㄧ洰褰? */
 export async function openInFolder(path: string): Promise<void> {
   return invoke<void>('open_in_folder', { path });
