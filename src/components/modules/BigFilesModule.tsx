@@ -9,7 +9,7 @@ import { buildItemQuestion } from '../ai/aiQuestions';
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FileBox, Trash2, FileWarning, FolderOpen, Copy, StopCircle, Search, ArrowDown, ArrowUp, ArrowUpDown, Loader2, EyeOff } from 'lucide-react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { PathListModal } from '../PathListModal';
 import { Checkbox } from '../ui/Checkbox';
 import { ScanTimingPopover } from '../ScanTimingPopover';
 import { AdminRequiredHint } from '../AdminRequiredHint';
@@ -122,7 +122,8 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
 
   /** 排除名单：挂载时读一次，加入/移除时本地同步；扫描侧由后端自己读同一份文件。 */
   const [exclusions, setExclusions] = useState<BigFileExclusionEntry[]>([]);
-  const [isExclusionPanelOpen, setIsExclusionPanelOpen] = useState(false);
+  /** 名单管理走弹窗（与卸载残留白名单同一个组件），不再在列表上方内联展开 */
+  const [showExclusionModal, setShowExclusionModal] = useState(false);
   /** 正在提交排除的路径：只锁某一行，避免整张列表不可点。 */
   const [pendingExclusionPath, setPendingExclusionPath] = useState<string | null>(null);
 
@@ -560,6 +561,23 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
         isDanger
       />
 
+      {/* 排除名单管理：与卸载残留白名单共用通用弹窗（列表 / 移除 / 打开文件夹同一套实现）。
+          弹窗自身处理进出场，所以始终挂载、由 isOpen 控制显示。 */}
+      <PathListModal
+        isOpen={showExclusionModal}
+        icon={<EyeOff className="h-5 w-5 text-[var(--brand-green)]" />}
+        title={t('bigFiles.exclusionList')}
+        description={t('bigFiles.exclusionListDesc')}
+        emptyText={t('bigFiles.exclusionListEmpty')}
+        entries={exclusions}
+        removeTitle={t('bigFiles.removeFromExclusion')}
+        closeText={t('close')}
+        openText={t('openInFolder')}
+        onClose={() => setShowExclusionModal(false)}
+        onOpen={openInFolder}
+        onRemove={handleRemoveExclusion}
+      />
+
       <ModuleCard
         id="bigFiles"
         title={navT('bigFiles')}
@@ -582,17 +600,11 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
                 {t('stop')}
               </button>
             )}
-            {/* 名单为空就不占头部空间；但面板开着时必须保留入口，
-                否则删掉最后一项后面板会留在展开态、用户没有地方收起它 */}
-            {(exclusions.length > 0 || isExclusionPanelOpen) && (
+            {/* 名单为空就不占头部空间；有内容才出现，避免新用户看到一个空入口 */}
+            {exclusions.length > 0 && (
               <button
-                onClick={() => setIsExclusionPanelOpen((open) => !open)}
-                aria-expanded={isExclusionPanelOpen}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition ${
-                  isExclusionPanelOpen
-                    ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                    : 'bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                }`}
+                onClick={() => setShowExclusionModal(true)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               >
                 <EyeOff className="w-3.5 h-3.5" />
                 {t('bigFiles.exclusionList')}
@@ -638,50 +650,6 @@ export function BigFilesModule({ isPageActive = true }: ModuleRenderProps) {
               </button>
             </ModuleOperationToolbar>
           )}
-
-          {/* 排除名单内联面板：名单本质是"一串路径"，再套一层弹窗只是多一次点击和多一层遮挡。
-              折叠动画沿用项目统一的 height 0→auto（0.24s）。 */}
-          <AnimatePresence initial={false}>
-            {isExclusionPanelOpen && (
-              <motion.div
-                key="big-files-exclusions"
-                className="overflow-hidden"
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: 'auto', opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-              >
-                <div className="border-b border-[var(--border-color)] px-4 py-3">
-                  <p className="text-xs text-[var(--text-muted)]">{t('bigFiles.exclusionListDesc')}</p>
-                  {exclusions.length === 0 ? (
-                    <p className="py-3 text-center text-xs text-[var(--fg-muted)]">
-                      {t('bigFiles.exclusionListEmpty')}
-                    </p>
-                  ) : (
-                    <div className="mt-2 space-y-1.5">
-                      {exclusions.map((entry) => (
-                        <div
-                          key={entry.path}
-                          className="flex items-center gap-2 rounded-lg bg-[var(--bg-hover)] px-2.5 py-2"
-                        >
-                          <p className="min-w-0 flex-1 truncate text-xs text-[var(--text-primary)]" title={entry.path}>
-                            {entry.path}
-                          </p>
-                          <button
-                            onClick={() => void handleRemoveExclusion(entry.path)}
-                            className="shrink-0 rounded p-1 text-[var(--fg-muted)] transition-colors hover:bg-[var(--bg-active)] hover:text-[var(--color-danger)]"
-                            title={t('bigFiles.removeFromExclusion')}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
 
           {/* 非管理员时退回常规遍历（几十秒 vs 几秒）。只说「可加速」——不提权也能扫完。 */}
           <AdminRequiredHint className="mx-4 mt-3" variant="performance" />
