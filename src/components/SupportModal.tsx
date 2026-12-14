@@ -14,22 +14,24 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Check, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import wechatQr from '../assets/r_wechat_qr.jpg';
 import alipayQr from '../assets/r_alipay_qr.jpg';
 import { MODAL_BACKDROP_MOTION, MODAL_CARD_MOTION } from '../utils/modalMotion';
+import { SponsorListEntry } from './SponsorListEntry';
 
 export type PaymentType = 'wechat' | 'alipay';
 
 /**
  * 弹窗里赞赏码的尺寸（像素）。
  *
- * 设置页卡片里是 176px，弹窗要比它明显大一档才算"放大"。
+ * 设置页卡片里是 176px，弹窗要比它明显大一档才算"放大"；200 是在
+ * "看得出放大"和"24em 单列不至于太高"之间取的折中。
  * 用像素而不是 rem：项目根字号被字号设置改成 14px，Tailwind 的 rem 尺寸会等比缩小，
  * 码缩到 96px 以下就扫不动了。
  */
-const QR_MODAL_SIZE = 220;
+const QR_MODAL_SIZE = 200;
 
 /** 支付方式元数据：颜色与文案只在这里定义，所有入口共用 */
 export const PAYMENT_OPTIONS: { type: PaymentType; activeClass: string; labelKey: string }[] = [
@@ -93,7 +95,7 @@ export function SupportModal({ isOpen, onClose, initialPayment = 'wechat', versi
             role="dialog"
             aria-modal="true"
             aria-label={t('supportTitle')}
-            className="glass-dialog relative w-[26em] max-w-[calc(100vw-2em)] max-h-[calc(100vh-2em)] overflow-y-auto rounded-2xl bg-[var(--glass-modal-bg,var(--bg-card))] p-[1.43em] shadow-2xl"
+            className="glass-dialog relative w-[24em] max-w-[calc(100vw-2em)] max-h-[calc(100vh-2em)] overflow-y-auto rounded-2xl bg-[var(--glass-modal-bg,var(--bg-card))] p-[1.43em] shadow-2xl"
             onClick={(event) => event.stopPropagation()}
           >
             <button
@@ -109,8 +111,10 @@ export function SupportModal({ isOpen, onClose, initialPayment = 'wechat', versi
               {t('supportTitle')}
             </h3>
 
-            {/* 竖排：赞赏码 → 切换 → 说明。微信/支付宝的赞赏页都是这个结构，
-                横排会把说明压成一行几个字，读起来费劲。 */}
+            {/* 单列居中：码 → 支付切换 → 两句说明 → 名单入口。
+                试过"码左说明右"的两栏：说明比码矮时右栏底部会空出一块，
+                垂直居中又让左右两边的留白形状不一样，怎么调都别扭。
+                单列没有这个对齐问题，宽度也收回到 24em，不显空。 */}
             <div className="flex flex-col items-center">
               <div
                 style={{ width: QR_MODAL_SIZE, height: QR_MODAL_SIZE }}
@@ -125,7 +129,7 @@ export function SupportModal({ isOpen, onClose, initialPayment = 'wechat', versi
                 />
               </div>
 
-              <div className="mt-[0.86em] inline-flex rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-1">
+              <div className="mt-[0.71em] inline-flex rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-1">
                 {PAYMENT_OPTIONS.map((option) => (
                   <button
                     key={option.type}
@@ -142,28 +146,27 @@ export function SupportModal({ isOpen, onClose, initialPayment = 'wechat', versi
                 ))}
               </div>
 
+              {/* 两句各占一行：交给 i18next 自动折行会在中英日之间断得位置都不一样，
+                  这里用 <br> 固定骨架，四语言都呈现"一句用途 + 一句自愿"。
+                  不能复用 supportDesc / supportPointDev / supportPointVoluntary：
+                  这三个键设置页的赞助卡片也在用，改这里会连带改掉那边。 */}
               <p className="mt-[1em] text-center text-sm leading-relaxed text-[var(--text-secondary)]">
-                {t('supportDesc')}
+                {t('supportModalDesc')}
+                <br />
+                {t('supportModalVoluntary')}
               </p>
-              <ul className="mt-[0.71em] w-full space-y-[0.5em] text-xs text-[var(--text-muted)]">
-                <li className="flex items-start gap-[0.5em]">
-                  <Check className="mt-px h-3.5 w-3.5 shrink-0 text-[var(--brand-green)]" />
-                  <span>{t('supportPointDev')}</span>
-                </li>
-                <li className="flex items-start gap-[0.5em]">
-                  <Check className="mt-px h-3.5 w-3.5 shrink-0 text-[var(--brand-green)]" />
-                  <span>{t('supportPointVoluntary')}</span>
-                </li>
-              </ul>
-            </div>
 
-            {/* 版本号留在这里：侧边栏那个位置换成了爱心图标，
-                而用户反馈问题时最常截的就是侧边栏或这个弹窗，版本号不能彻底消失。 */}
-            {version && (
-              <p className="mt-[1.14em] text-center text-[0.71em] text-[var(--text-faint)] tabular-nums">
-                LightC v{version}
-              </p>
-            )}
+              {/* 名单入口与设置页赞助卡片共用一行卡片（见 SponsorListEntry） */}
+              <SponsorListEntry className="mt-[1em]" />
+
+              {/* 版本号留在这里：侧边栏那个位置换成了爱心图标，
+                  而用户反馈问题时最常截的就是侧边栏或这个弹窗，版本号不能彻底消失。 */}
+              {version && (
+                <p className="mt-[1em] text-center text-[0.71em] text-[var(--text-faint)] tabular-nums">
+                  LightC v{version}
+                </p>
+              )}
+            </div>
           </motion.div>
         </motion.div>
       )}

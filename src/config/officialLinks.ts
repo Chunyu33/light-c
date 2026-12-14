@@ -15,6 +15,30 @@ export interface OfficialProjectLinks {
 /** 官方网站统一从配置读取，避免设置页重复硬编码并确保入口保持一致。 */
 export const LIGHTC_OFFICIAL_WEBSITE_URL = 'https://lightc.app/';
 
+/**
+ * 官网各语言目录段。
+ *
+ * 应用内语言码是 `zh`，而站点用的是 `zh-CN` —— 直接拼 `zh` 会 404。
+ * 站点只有这四个语言目录（均已上线），未知语言一律回落简体，不猜。
+ */
+const OFFICIAL_SITE_LOCALES: Record<string, string> = {
+  zh: 'zh-CN',
+  'zh-TW': 'zh-TW',
+  en: 'en',
+  ja: 'ja',
+};
+
+/**
+ * 官网赞助名单页（页内锚点）。
+ *
+ * 站点是每语言一份静态页，锚点不会跨语言保留，所以语言段和 `#acknowledgements`
+ * 必须一起给：`https://lightc.app/<locale>/#acknowledgements`。
+ */
+export function officialAcknowledgementsUrl(language: string): string {
+  const locale = OFFICIAL_SITE_LOCALES[language] ?? OFFICIAL_SITE_LOCALES.zh;
+  return `${LIGHTC_OFFICIAL_WEBSITE_URL}${locale}/#acknowledgements`;
+}
+
 /** 项目仓库主页。侧边栏底部与关于页共用，避免两处各写一份地址。 */
 export const LIGHTC_GITHUB_URL = 'https://github.com/Chunyu33/light-c';
 

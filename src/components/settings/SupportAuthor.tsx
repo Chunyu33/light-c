@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next';
 import wechatQr from '../../assets/r_wechat_qr.jpg';
 import alipayQr from '../../assets/r_alipay_qr.jpg';
 import { PAYMENT_OPTIONS, SupportModal, type PaymentType } from '../SupportModal';
+import { SponsorListEntry } from '../SponsorListEntry';
 
 /**
  * 卡片里赞赏码的展示尺寸（像素）。
@@ -106,6 +107,9 @@ export function SupportAuthor() {
                   <span>{t('supportPointVoluntary')}</span>
                 </li>
               </ul>
+              {/* 官网赞助名单入口：和弹窗底部同一个组件，
+                  让"赞助会露名"这件事在决定掏钱之前就看得到，而不是只有弹窗里有。 */}
+              <SponsorListEntry />
             </div>
           </div>
         </div>

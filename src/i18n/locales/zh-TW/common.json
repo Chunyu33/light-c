@@ -1,5 +1,10 @@
 {
   "supportTitle": "贊助",
+  "supportAcknowledgements": "查看名單",
+  "supportAckHint": "贊助會記在官網的贊助名單上，暱稱與金額一併展示，每週更新。",
+  "supportModalDesc": "贊助會用於功能開發與長期維護。",
+  "supportModalVoluntary": "完全出於自願，不影響你使用 LightC。",
+  "supportOpenFailed": "無法開啟官網連結",
   "supportDesc": "LightC 一直以「為愛發電」的方式開發與維護。如果它幫你騰出了空間、也讓電腦更清爽，歡迎贊助這份長期的堅持。", "supportPointDev": "每一份贊助都會用於功能開發與長期維護", "supportPointVoluntary": "完全出於自願，贊助與否都不影響使用",
   "wechatQr": "微信讚賞碼",
   "alipayQr": "支付寶讚賞碼",
