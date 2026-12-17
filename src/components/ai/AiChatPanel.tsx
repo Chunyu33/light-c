@@ -10,11 +10,13 @@ import { useEffect, useMemo, useRef, useState, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
-import { AlertCircle, Check, Copy, Eraser, History, ImagePlus, Loader2, Minus, RefreshCw, Send, User, X } from 'lucide-react';
+import { AlertCircle, Check, Copy, Droplet, Eraser, History, ImagePlus, Loader2, Minus, RefreshCw, Send, User, X } from 'lucide-react';
+import { useTheme } from '../../contexts';
 import { Select } from '../ui/Select';
 import { ConfirmDialog } from '../ConfirmDialog';
 import i18n from '../../i18n';
 import type { AiChatMessage } from '../../types/ai';
+import { pickAiImages, type AiPickedImage } from '../../api/ai';
 import { AiDeleteRequestCard, type AiDeleteRequestItem } from './AiDeleteRequestCard';
 import { AiDeleteResultCard } from './AiDeleteResultCard';
 import { AiMarkIcon } from './AiMarkIcon';
@@ -22,6 +24,7 @@ import type { AiDeleteOutcome } from './moduleActionRegistry';
 import { collectImageFiles, compressImage, type AttachedImage } from './imageAttach';
 import { renderMarkdown } from './renderMarkdown';
 import { usePanelSize } from './usePanelSize';
+import { PANEL_OPACITY_MAX, PANEL_OPACITY_MIN, usePanelOpacity } from './usePanelOpacity';
 import { formatSize } from '../../utils/format';
 
 /**
@@ -40,6 +43,15 @@ function formatDayLabel(at: number | undefined): string {
     day: 'numeric',
     ...(sameYear ? {} : { year: 'numeric' }),
   }).format(date);
+}
+
+/**
+ * 把原生选图读回的 data URL 还原成 File。
+ * 复用与粘贴/拖入完全相同的压缩流程（`compressImage` 只认 File）。
+ */
+async function pickedImageToFile(image: AiPickedImage): Promise<File> {
+  const blob = await fetch(image.dataUrl).then((response) => response.blob());
+  return new File([blob], image.name, { type: image.mediaType });
 }
 
 /**
@@ -131,6 +143,8 @@ interface AiChatPanelProps {
   errorMessage: string;
   /** 当前模块显示名，只用于标题，让用户知道在跟"哪个模块的助手"说话 */
   moduleName: string;
+  /** 当前会话历史是否已被滚动摘要压缩过（顶部低干扰标记用） */
+  contextCompressed: boolean;
   /** 当前档案可选的模型，用于输入框旁的就地切换 */
   modelOptions: string[];
   activeModel: string;
@@ -165,6 +179,7 @@ export function AiChatPanel({
   errorMessage,
   onRetryLast,
   moduleName,
+  contextCompressed,
   modelOptions,
   activeModel,
   onSwitchModel,
@@ -182,7 +197,6 @@ export function AiChatPanel({
   const { t } = useTranslation('ai');
   const [draft, setDraft] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   /** 输入框节点：高度要跟着内容长，所以需要拿到它量 scrollHeight */
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -234,6 +248,31 @@ export function AiChatPanel({
     if (compressed.length > 0) {
       setAttachments((previous) => [...previous, ...compressed]);
       if (files.length <= room) setAttachError('');
+    }
+  };
+
+  /**
+   * 原生选图：WebView2 的 `<input type="file">` 在部分运行环境（如管理员提权）下
+   * 点击不弹系统选择框，改走 Tauri 原生对话框；后端按剩余张数读回 data URL，
+   * 这里还原成 File 后复用与粘贴相同的压缩/上限逻辑。
+   */
+  const handlePickImages = async () => {
+    const room = MAX_ATTACHMENTS - attachments.length;
+    if (room <= 0) {
+      setAttachError(t('attachTooMany', { count: MAX_ATTACHMENTS }));
+      return;
+    }
+    try {
+      const picked = await pickAiImages(room);
+      if (picked.total === 0) return;
+      const files = await Promise.all(picked.items.map(pickedImageToFile));
+      await handleAddImages(files);
+      // handleAddImages 成功时会清掉旧错误；选超了要在它之后再提示，否则会被清空
+      if (picked.total > picked.items.length) {
+        setAttachError(t('attachTooMany', { count: MAX_ATTACHMENTS }));
+      }
+    } catch (error) {
+      setAttachError(error instanceof Error ? error.message : String(error));
     }
   };
   /** 刚复制成功的那条消息序号：图标短暂变成对勾，给"确实复制了"一个反馈 */
@@ -309,6 +348,14 @@ export function AiChatPanel({
 
   // 尺寸可拖拽调整并持久化；未调整时用 CSS 里的 em + 视口计算值
   const { sizeStyle, hasCustomSize, startResize, resetSize } = usePanelSize();
+  const { glass } = useTheme();
+  // 面板背景不透明度：只在液态玻璃外观下可见可调；未自定义时跟随主题默认
+  const {
+    percent: panelOpacity,
+    style: panelOpacityStyle,
+    setPercent: setPanelOpacity,
+    reset: resetPanelOpacity,
+  } = usePanelOpacity();
 
   /**
    * 整块 portal 到 `document.body`。
@@ -349,7 +396,7 @@ export function AiChatPanel({
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 8, scale: 0.97 }}
       transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-      style={sizeStyle}
+      style={{ ...sizeStyle, ...panelOpacityStyle }}
       className="ai-panel fixed right-5 bottom-5 z-40 flex w-[min(28em,calc(100vw_-_2.5em))] max-h-[min(38em,calc(100vh_-_8em))] min-h-[22em] flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elevated)] shadow-lg select-text"
     >
       {/* 左上角拖拽手柄：面板固定在右下角，所以「左上角」才是符合直觉的缩放角。
@@ -376,6 +423,36 @@ export function AiChatPanel({
           {t('panelTitle')}
           {moduleName ? <span className="text-[var(--text-muted)]"> · {moduleName}</span> : null}
         </span>
+        {/* 上下文已压缩的标记：低调常驻，不抢标题和按钮的注意力；悬停才解释含义 */}
+        {contextCompressed ? (
+          <span
+            title={t('contextCompressedHint')}
+            className="shrink-0 cursor-default whitespace-nowrap text-[0.71rem] leading-none text-[var(--text-faint)]"
+          >
+            {t('contextCompressed')}
+          </span>
+        ) : null}
+        {/* 面板背景不透明度：只在液态玻璃下有可调空间，普通模式是实底所以不显示。
+            拖动即时生效，双击恢复主题默认（和左上角缩放手柄同一套交互习惯）。 */}
+        {glass ? (
+          <label
+            title={t('panelOpacityHint')}
+            className="flex shrink-0 items-center gap-1 text-[var(--text-muted)]"
+          >
+            <Droplet className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <input
+              type="range"
+              min={PANEL_OPACITY_MIN}
+              max={PANEL_OPACITY_MAX}
+              step={1}
+              value={panelOpacity}
+              onChange={(event) => setPanelOpacity(Number(event.target.value))}
+              onDoubleClick={resetPanelOpacity}
+              aria-label={t('panelOpacity')}
+              className="h-1 w-12 cursor-pointer accent-[var(--brand-green)]"
+            />
+          </label>
+        ) : null}
         <button
           type="button"
           onClick={onClear}
@@ -616,22 +693,12 @@ export function AiChatPanel({
             {attachError || (canChat ? '' : t('needConfig'))}
           </span>
           <div className="flex shrink-0 items-center gap-1.5">
-            {/* 选图入口。放在左下角，与 ds harness 的位置一致 */}
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              multiple
-              className="hidden"
-              onChange={(event) => {
-                void handleAddImages(collectImageFiles(event.target.files));
-                // 清空 value：否则连续选同一张图不会触发 change
-                event.target.value = '';
-              }}
-            />
+            {/* 选图入口。放在左下角，与 ds harness 的位置一致。
+                走 Tauri 原生对话框（见 handlePickImages）：WebView2 的 input[type=file]
+                在提权等环境下不弹选择框，不用 HTML 文件输入。 */}
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => void handlePickImages()}
               disabled={!canChat}
               title={t('attachImage')}
               aria-label={t('attachImage')}

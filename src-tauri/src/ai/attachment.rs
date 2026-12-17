@@ -15,7 +15,7 @@
 // ============================================================================
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 单张附件的上限（压缩后通常 200~400KB，这里留足余量）。
 /// 超过说明前端没压缩或数据异常，直接拒绝，避免写坏磁盘。
@@ -77,6 +77,49 @@ pub fn read_attachment(name: &str) -> Result<String, String> {
     }
     let bytes = fs::read(&path).map_err(|error| format!("读取附件失败 {}: {}", path.display(), error))?;
     Ok(format!("data:image/jpeg;base64,{}", base64_encode(&bytes)))
+}
+
+/// 原生选图对话框接受的扩展名（传给 dialog 插件的过滤器）。
+pub const PICK_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "gif"];
+
+/// 单张原图上限，与前端 `imageAttach.ts` 的 `MAX_SOURCE_BYTES` 保持一致。
+const MAX_SOURCE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// 扩展名 → MIME：前端要用 `File.type` 过滤 `image/*`，压缩前需要准确类型。
+fn image_media_type(extension: &str) -> Option<&'static str> {
+    match extension {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+/// 读取用户通过**原生对话框**选中的图片，返回 (MIME, data URL)。
+///
+/// 为什么由后端读：WebView2 的 `<input type="file">` 在某些运行环境（如提权）
+/// 不弹选择框，改走 Tauri 原生对话框后前端只拿到路径；前端没有文件系统权限，
+/// 由这里校验扩展名/体积后读成 data URL 交回去，前端再走同一套压缩逻辑。
+pub fn read_picked_image(path: &Path) -> Result<(String, String), String> {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_default();
+    let media_type = image_media_type(&extension).ok_or_else(|| {
+        let shown = if extension.is_empty() { "未知" } else { extension.as_str() };
+        format!("不支持的图片格式：{}", shown)
+    })?;
+    let metadata = fs::metadata(path)
+        .map_err(|error| format!("读取图片失败 {}: {}", path.display(), error))?;
+    if metadata.len() > MAX_SOURCE_BYTES {
+        return Err("图片太大，请先裁剪或压缩后再试".to_string());
+    }
+    let bytes = fs::read(path)
+        .map_err(|error| format!("读取图片失败 {}: {}", path.display(), error))?;
+    Ok((media_type.to_string(), format!("data:{};base64,{}", media_type, base64_encode(&bytes))))
 }
 
 // --- 极小的 base64：只为附件服务，不引依赖 ---
@@ -147,6 +190,17 @@ mod tests {
         assert!(!is_safe_name("a\\b.jpg"));
         assert!(!is_safe_name(""));
         assert!(is_safe_name("ai-attach-1760000000000-0.jpg"));
+    }
+
+    #[test]
+    fn maps_picked_image_extensions_to_mime() {
+        assert_eq!(image_media_type("png"), Some("image/png"));
+        assert_eq!(image_media_type("jpg"), Some("image/jpeg"));
+        assert_eq!(image_media_type("jpeg"), Some("image/jpeg"));
+        assert_eq!(image_media_type("webp"), Some("image/webp"));
+        // 未列出的格式必须拒绝，不能悄悄当 jpeg 交给前端
+        assert_eq!(image_media_type("svg"), None);
+        assert_eq!(image_media_type(""), None);
     }
 
     #[test]

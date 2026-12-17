@@ -158,8 +158,11 @@ html.glass:not(.dark) {
      但也不能实到没有玻璃感 —— 它背后是已经带模糊的模块卡，面板自己不能再加
      backdrop-filter（两层叠一起会出幽灵残影，见下方 .ai-panel 规则里的说明），
      "玻璃感"由适当的透过量承担：透出的是模糊后的色块，不会露出文字。
-     0.88 → 0.80：配合棱边与斜面（见 .ai-panel 的 box-shadow），才有"浮起的玻璃层"的读感。 */
-  --glass-panel-bg: rgba(255, 255, 255, 0.8);
+     0.88 → 0.80：配合棱边与斜面（见 .ai-panel 的 box-shadow），才有"浮起的玻璃层"的读感。
+     ⚠️ 拆成 RGB 通道 + 默认 alpha 两个值：面板顶部可让用户改不透明度
+     （内联 --ai-panel-opacity 覆盖默认 alpha），直接写 rgba 无法单独替换 alpha。 */
+  --glass-panel-tint: 255 255 255;
+  --glass-panel-alpha: 0.8;
   /* 弹窗遮罩的统一浓度。
      ⚠️ 遮罩**不在这里做模糊**，模糊交给弹窗自己（.glass-dialog 的 backdrop-filter）：
      只有一层模糊时，磨砂的边界是清楚的（透过弹窗能看到被弹窗模糊的界面）；
@@ -275,7 +278,8 @@ html.dark.glass {
         0.55 既让背后的模糊透上来，又足够压住彩色内容、保证浅色正文可读。
      AI 面板浮在已经玻璃化的模块卡上，降到 0.74 让卡片的磨砂透上来，
      和整个玻璃外观连成一体。 */
-  --glass-panel-bg: rgba(38, 38, 38, 0.74);
+  --glass-panel-tint: 38 38 38;
+  --glass-panel-alpha: 0.74;
   /* 暗色同理：0.72 → 0.86。同样是因为弹窗不再自带 backdrop-filter，
      透过量要由这个值兜底，否则背景会直接透上来。 */
   --glass-modal-bg: rgba(32, 32, 32, 0.8);
@@ -311,7 +315,7 @@ html.glass.has-wallpaper:not(.dark) {
   --glass-sidebar-bg: rgba(255, 255, 255, 0.38);
   --glass-chrome-bg: rgba(255, 255, 255, 0.22);
   --glass-toolbar-bg: rgba(255, 255, 255, 0.7);
-  --glass-panel-bg: rgba(255, 255, 255, 0.72);
+  --glass-panel-alpha: 0.72;
   --bg-card: rgba(255, 255, 255, 0.36);
   --bg-elevated: rgba(255, 255, 255, 0.36);
   --bg-input: rgba(255, 255, 255, 0.5);
@@ -1024,11 +1028,15 @@ html.glass .driver-toolbar {
    ⚠️ **刻意不加 backdrop-filter**（这里原来有 20px 模糊）：
    面板背后就是带 backdrop-filter 的模块卡 —— 两个 backdrop-filter 叠在一起时，
    WebView2 的合成会出错，把模块卡的像素画到面板上，表现为面板上出现一块"幽灵残影"。
-   玻璃感由两部分承担：① --glass-panel-bg 留出透过量（透出的是卡片模糊后的色块，
+   玻璃感由两部分承担：① 面板底色留出透过量（透出的是卡片模糊后的色块，
    不会露出文字）；② 下方 box-shadow 里的棱边与斜面 —— 和模块卡同一套材质语言，
-   否则一块实心白盒悬在玻璃 UI 上会格格不入。 */
+   否则一块实心白盒悬在玻璃 UI 上会格格不入。
+   ⚠️ 底色用 RGB 通道 + alpha 分开写：用户可在面板顶部调整不透明度（内联
+   --ai-panel-opacity 覆盖主题默认的 --glass-panel-alpha，范围见 usePanelOpacity.ts）。 */
 html.glass .ai-panel {
-  background-color: var(--glass-panel-bg, var(--bg-elevated));
+  background-color: rgb(
+    var(--glass-panel-tint) / var(--ai-panel-opacity, var(--glass-panel-alpha))
+  );
   border-color: var(--glass-panel-border, var(--border-color));
   /* ⚠️ 这里单独用一套投影，不沿用 --glass-shadow。
      --glass-shadow 是 30px 的大柔影，压在浅绿背景上等于没有边界 —— 面板会读成

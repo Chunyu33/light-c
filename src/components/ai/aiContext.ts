@@ -12,6 +12,7 @@
 // ============================================================================
 
 import type { AiChatMessage } from '../../types/ai';
+import { capToolOutput } from './aiHistory';
 
 /**
  * 各模块对 AI 的说明：显示名 + 一句话职责。
@@ -180,7 +181,8 @@ const TOOL_OUTPUT_PREFIX = '【以下是你刚才要求查询的数据】\n';
  */
 function toRequestMessage(message: AiChatMessage, activeProfileId: string): AiChatMessage {
   if (message.role === 'assistant' && message.localToolOutput) {
-    return { role: 'user', content: `${TOOL_OUTPUT_PREFIX}${message.content}` };
+    // 工具结果超长只截断发给模型的副本；界面与磁盘仍保留原文
+    return { role: 'user', content: `${TOOL_OUTPUT_PREFIX}${capToolOutput(message.content)}` };
   }
   // 思维链只回传给**产出它的那份档案**：用户在会话中途换了服务商之后，
   // 它对新服务商就是个陌生字段 —— 而 OpenAI 的 messages 只认
@@ -193,11 +195,13 @@ function toRequestMessage(message: AiChatMessage, activeProfileId: string): AiCh
 }
 
 /**
- * 组装本次请求的完整消息：**现取的 system 提示** + 历史。
+ * 组装本次请求的完整消息：**现取的 system 提示** + 滚动摘要（如有）+ 历史。
  *
  * system 刻意不进历史 —— 它依赖"当前模块"和"当前数据"，存下来必然过期。
  * 历史里只保留 user/assistant，于是切模块、重新扫描都不需要清理旧消息。
  *
+ * `historySummary` 是算子被裁掉历史后的摘要（见 aiHistory.ts 的 formatHistorySummary）；
+ * 它是一条独立 system 消息，放在主 system 之后，不混进对话历史。
  * `activeProfileId` 用来判断每条消息的思维链还该不该回传（见 toRequestMessage）。
  */
 export function buildRequestMessages(
@@ -206,9 +210,16 @@ export function buildRequestMessages(
   dataSummary: string | null,
   activeProfileId: string,
   skipLookup = false,
+  historySummary = '',
 ): AiChatMessage[] {
-  return [
+  const systemMessages: AiChatMessage[] = [
     { role: 'system', content: buildSystemPrompt(moduleId, dataSummary, skipLookup) },
+  ];
+  if (historySummary.trim()) {
+    systemMessages.push({ role: 'system', content: historySummary });
+  }
+  return [
+    ...systemMessages,
     ...mergeConsecutiveRoles(
       history
         .filter((message) => message.role !== 'system')

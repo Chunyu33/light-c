@@ -28,6 +28,12 @@ import type { AiChatMessage, AiChatReply, AiPublicConfig, AiToolCall } from '../
 import { AiChatPanel } from './AiChatPanel';
 import { AiMarkIcon } from './AiMarkIcon';
 import { buildRequestMessages, getModuleDisplayName, looksLikeActionRequest } from './aiContext';
+import {
+  buildHistoryWindow,
+  capToolOutput,
+  formatHistorySummary,
+  type HistorySummaryState,
+} from './aiHistory';
 import { getModuleDataSummary } from './moduleDataRegistry';
 import { getModuleActions } from './moduleActionRegistry';
 import type { AiDeleteOutcome, AiDeleteTargetSummary, ModuleActions } from './moduleActionRegistry';
@@ -37,25 +43,16 @@ import { notifyAiConfigChanged, subscribeAiConfig } from './aiConfigSignal';
 import { useToast } from '../Toast';
 import type { AttachedImage } from './imageAttach';
 
-/** 只保留最近若干轮对话：更早的内容交给滚动摘要处理。 */
-const MAX_HISTORY_MESSAGES = 16;
-
 /** 一次从磁盘加载多少条历史（打开面板时），「加载更早」每次也加这么多。 */
 const HISTORY_PAGE_SIZE = 40;
 
 /**
  * 内存里最多保留多少条历史。
  *
- * 加载多少只影响**界面**和滚动摘要的输入 —— 真正进上下文的仍只有最近 16 条。
- * 但无限往里塞没意义、长列表也会变卡，所以到顶就停。
+ * 加载多少只影响**界面**和滚动摘要的输入 —— 真正进上下文的历史由
+ * `aiHistory.ts` 按 token 预算与整轮分组决定。到顶就停，避免无限往列表里塞。
  */
 const MAX_LOADED_HISTORY = 200;
-
-/** 摘要最多纳入多少条被裁掉的消息（加载更早之后可能裁掉几百条，不能全塞进去）。 */
-const SUMMARY_MAX_MESSAGES = 40;
-
-/** 摘要的硬上限字数，兜底防止上下文被摘要吃满。 */
-const SUMMARY_MAX_CHARS = 1200;
 
 /**
  * 一次提问最多跑几轮请求。
@@ -67,7 +64,7 @@ const SUMMARY_MAX_CHARS = 1200;
 const MAX_TOOL_ROUNDS = 3;
 
 /**
- * 前端看门狗：这么久没有收到任何增量就判定卡住。
+ * 前端看门狗：这么久没有收到任何流活动（正文增量或活动心跳）就判定卡住。
  *
  * 比后端的空闲超时（30 秒）**稍长一点**，让后端先报错 ——
  * 后端能给出具体原因，前端只能给一句通用提示。
@@ -92,6 +89,11 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
    * 不会出现在旧驱动的面板里（Evan 反馈过这个串台）。
    */
   const [historyByModule, setHistoryByModule] = useState<Record<string, AiChatMessage[]>>({});
+  /**
+   * 某模块的会话上下文**是否已压缩**（存在滚动摘要）。
+   * 只服务于面板顶部的低干扰标记；摘要本体仍在 ref 里，不改这里避免每次发送整份状态进渲染。
+   */
+  const [compressedByModule, setCompressedByModule] = useState<Record<string, boolean>>({});
   /** 某个模块是否还有更早的历史没加载（界面据此显示「加载更早」） */
   const [hasEarlierByModule, setHasEarlierByModule] = useState<Record<string, boolean>>({});
   const [isLoadingEarlier, setIsLoadingEarlier] = useState(false);
@@ -133,6 +135,25 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
   const sendingRef = useRef(false);
   // 已经向磁盘要过历史的模块，避免来回切换时反复读文件
   const loadedModulesRef = useRef<Set<string>>(new Set());
+  /**
+   * 每个模块一份滚动摘要状态（按模块隔离，和 historyByModule 同一生命周期）。
+   * 只是增量折叠用的内部状态，不参与渲染 —— 放 ref 里避免每次发送都多一轮重渲染。
+   * 重试/清空会改写历史，必须同步清掉对应状态。
+   */
+  const summaryStateByModuleRef = useRef<Record<string, HistorySummaryState>>({});
+  /**
+   * 清掉某模块的摘要状态与「已压缩」标记。
+   * 重试截断历史、清空对话都会改写历史，不清理的话旧摘要会继续带进下一次请求。
+   */
+  const resetModuleSummary = useCallback((moduleId: string) => {
+    delete summaryStateByModuleRef.current[moduleId];
+    setCompressedByModule((previous) => {
+      if (!previous[moduleId]) return previous;
+      const next = { ...previous };
+      delete next[moduleId];
+      return next;
+    });
+  }, []);
 
   /**
    * 每个模块一份会话 id：同一对话的多轮请求共用一个值，「清空对话」后换新。
@@ -570,14 +591,27 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
 
       // 每次请求一个独立的流标识：事件是全局广播的，靠它过滤掉别人的增量。
       const streamId = `s${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const request = buildTurnMessages(
+      // 每次发送只构造一次基础上下文（system + 摘要 + 预算内历史 + 当前提问）：
+      // 后续工具轮只往 turnMessages 追加本轮结果，不再重算裁剪/摘要 ——
+      // 否则工具结果越加越多，会把当前这一问本身挤出窗口。
+      const builtTurn = buildTurnMessages(
         history,
         text,
         images,
         moduleId,
         activeProfile?.id ?? '',
+        summaryStateByModuleRef.current[moduleId],
         skipLookup,
       );
+      summaryStateByModuleRef.current[moduleId] = builtTurn.summaryState;
+      // 摘要真正折叠了历史时才亮起标记；仅加了工具轮次但没超预算时保持熄灭
+      const compressed = builtTurn.summaryState.lines.length > 0;
+      setCompressedByModule((previous) =>
+        Boolean(previous[moduleId]) === compressed
+          ? previous
+          : { ...previous, [moduleId]: compressed },
+      );
+      const request = builtTurn.messages;
       // 工具声明、请求、看门狗、收尾各自成函数（见文件末的"发送流程里的几个步骤"）
       // ⚠️ 这里必须传**转换前**的历史：request 里的工具查询结果已被转成用户侧消息（见 toRequestMessage），
       // 拿它判断"是不是在要求动手"，查出来的数据就会被当成用户说的话（详见 looksLikeActionRequest）。
@@ -696,9 +730,10 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
           // 只读工具的结果作为 assistant 消息带进上下文 —— 这正是原来"下一轮"缺的那一步。
           // ⚠️ 必须**合成一条**，不是一条一个：Anthropic 要求 user/assistant 交替出现，
           // 连着两条 assistant 会被它直接拒掉整个请求。
+          // 超长只截断发给模型的这一份（capToolOutput），完整结果已经落进对话历史与界面。
           turnMessages = [
             ...turnMessages,
-            { role: 'assistant' as const, content: texts.join('\n\n') },
+            { role: 'assistant' as const, content: capToolOutput(texts.join('\n\n')) },
           ];
           // 下一轮的正文从零开始显示：工具输出已经落在对话里了，不必和它拼在一起
           discardStreamingBuffer();
@@ -738,13 +773,15 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
       if (!target || target.role !== 'user') return;
       const truncated = history.slice(0, index);
       setHistoryByModule((previous) => ({ ...previous, [moduleId]: truncated }));
+      // 摘要可能折叠过被截掉的轮次：一起清掉，下一次发送按截断后的历史重算
+      resetModuleSummary(moduleId);
       // 显式把截断后的数组传进去：否则 handleSend 读到的仍是旧的整段历史，
       // 被重试的那条提问会连着它后面的旧回复一起再发一次（界面已截断、请求没截断）。
       // 重试**最后一条**时沿用"不用查数据"的规则（见 lastSkipLookupRef）。
       const skipLookup = index === history.length - 1 && lastSkipLookupRef.current;
       void handleSend(target.content, [], truncated, skipLookup);
     },
-    [activeModuleId, historyByModule, handleSend],
+    [activeModuleId, historyByModule, handleSend, resetModuleSummary],
   );
 
   /** 重试最近一次提问：从后往前找最后一条用户消息，走与单条重试同一条路径。 */
@@ -762,8 +799,8 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
   /**
    * 加载更早的消息。
    *
-   * 只影响**界面**和滚动摘要的输入 —— 真正进上下文的仍只有最近 16 条（+ 封顶后的摘要），
-   * 所以加载多少都不会挤爆上下文。到 `MAX_LOADED_HISTORY` 就停，按钮随之消失。
+   * 只影响**界面**和滚动摘要的输入 —— 真正进上下文的仍是预算内最近的若干整轮
+   * （+ 封顶后的摘要），所以加载多少都不会挤爆上下文。到 `MAX_LOADED_HISTORY` 就停，按钮随之消失。
    */
   const handleLoadEarlier = useCallback(async () => {
     const moduleId = activeModuleId ?? '';
@@ -810,13 +847,15 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
     setShowClearConfirm(false);
     // 清空对话 = 开一段新会话：会话 id 必须换，否则新对话还粘着上一段的路由/缓存
     delete sessionIdByModuleRef.current[moduleId];
+    // 摘要状态引用的是旧历史，不清就会把已清空的内容继续带进下一次请求
+    resetModuleSummary(moduleId);
     setHistoryByModule((previous) => ({ ...previous, [moduleId]: [] }));
     setHasEarlierByModule((previous) => ({ ...previous, [moduleId]: false }));
     setErrorMessage('');
     void clearAiModuleSession(moduleId).catch((error) =>
       console.error('清空 AI 会话历史失败:', error),
     );
-  }, [activeModuleId]);
+  }, [activeModuleId, resetModuleSummary]);
 
   const handleToggle = useCallback(() => {
     setIsOpen((previous) => !previous);
@@ -893,6 +932,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
           errorMessage={errorMessage}
           onRetryLast={handleRetryLast}
           moduleName={moduleName}
+          contextCompressed={Boolean(compressedByModule[activeModuleId ?? ''])}
           modelOptions={activeProfile?.models ?? []}
           activeModel={activeProfile?.model ?? ''}
           canChat={canChat}
@@ -978,8 +1018,13 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
 // ============================================================================
 
 /**
- * 组装发给模型的这一轮消息：历史 + 本次提问（**图片只活在这一轮请求里**，不进历史状态）。
- * 数据摘要现取 —— 用户可能刚扫完或刚勾选，缓存一秒都会答错。
+ * 组装发给模型的这一轮基础消息：
+ *   system 提示 + 滚动摘要（如有）+ 预算内最近若干整轮 + 本次提问。
+ *
+ * - 历史窗口与摘要折叠交给 `aiHistory.ts` 的纯函数，这里只负责取「最新数据摘要」和拼当前提问；
+ * - 数据摘要现取 —— 用户可能刚扫完或刚勾选，缓存一秒都会答错；
+ * - 当前提问（含图片）只在本次请求里，不占历史预算；
+ * - 被裁掉的历史由摘要状态表达，返回给调用方保存，下一次发送接着增量折叠。
  */
 function buildTurnMessages(
   history: AiChatMessage[],
@@ -987,11 +1032,17 @@ function buildTurnMessages(
   images: AttachedImage[],
   moduleId: string,
   activeProfileId: string,
+  previousSummary: HistorySummaryState | undefined,
   skipLookup = false,
-): AiChatMessage[] {
-  return buildRequestMessages(
+): { messages: AiChatMessage[]; summaryState: HistorySummaryState } {
+  const window = buildHistoryWindow(history, previousSummary, {
+    // 本次提问带图时，历史里只保留文字（旧图全部剥掉），避免重发两张 base64 图
+    hasCurrentImages: images.length > 0,
+  });
+  const summaryText = formatHistorySummary(window.summaryState);
+  const messages = buildRequestMessages(
     [
-      ...history,
+      ...window.kept,
       {
         role: 'user',
         content: text,
@@ -1005,7 +1056,9 @@ function buildTurnMessages(
     getModuleDataSummary(moduleId),
     activeProfileId,
     skipLookup,
+    summaryText,
   );
+  return { messages, summaryState: window.summaryState };
 }
 
 /** 只读工具名。它们不改任何东西，所以**任何时候都允许执行**（见 executableTools）。 */
@@ -1094,16 +1147,21 @@ async function persistUserTurn(
 /**
  * 发一次流式请求并把增量交给 `onDelta`，最后返回模型回复。
  *
+ * `messages` 在调用前已经构造好（含当前轮与滚动摘要），这里**不再裁剪** ——
+ * 裁剪与摘要在 `handleSend` 里每次发送只做一次，工具循环只追加不走重算。
+ *
  * 这里集中了三件容易写错的事，所以单独成函数：
  *   1. **先挂监听再发请求** —— 否则首批增量可能赶在监听挂上之前就到了；
- *   2. **看门狗** —— 45 秒没有任何增量就判定卡住并结束这一轮。它是"后端也失效时"的
- *      兜底（事件没送达、进程被挂起），没有它按钮会永远停在"正在思考"；
+ *   2. **看门狗** —— 45 秒没有任何「流活动」就判定卡住并结束这一轮。它是"后端也失效时"的
+ *      兜底（事件没送达、进程被挂起），没有它按钮会永远停在"正在思考"。
+ *      注意「活动」不只是正文增量：思考模式下长时间只吐 `reasoning_content`、
+ *      或流式 tool_calls 参数分片时，正文还没有字，后端会另发活动心跳；
  *   3. **无论成功失败都要解绑监听、清掉定时器** —— 一次对话留下一个永久监听器，
  *      下次的增量会被累加两遍。
  */
 async function requestStreamReply(options: {
   streamId: string;
-  /** 已经是完整请求消息（含 system） */
+  /** 已经是完整请求消息（含 system、摘要、历史与当前轮） */
   messages: AiChatMessage[];
   tools: string[];
   /** 本次对话的会话 id，整轮工具循环复用同一个值 */
@@ -1115,32 +1173,41 @@ async function requestStreamReply(options: {
   const { streamId, messages, tools, sessionId, timeoutMessage, onDelta } = options;
   let unlisten: (() => void) | null = null;
   let watchdogHandle: number | undefined;
-  let resetWatchdog: () => void = () => {};
+  let rejectTimeout: ((error: Error) => void) | null = null;
+
+  // 超时 Promise 先建好，之后每次「流还活着」的信号都重新计时。
+  // 必须在发起请求前就布好，避免首批事件或超时竞态漏接。
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    rejectTimeout = reject;
+  });
+  const resetWatchdog = () => {
+    window.clearTimeout(watchdogHandle);
+    watchdogHandle = window.setTimeout(
+      () => rejectTimeout?.(new Error(timeoutMessage)),
+      STREAM_IDLE_MS,
+    );
+  };
 
   try {
-    // 先挂监听再发请求，否则首批增量可能在挂上之前就到了
-    unlisten = await listenAiStream((delta) => {
-      if (delta.streamId !== streamId) return;
-      resetWatchdog(); // 有增量就说明还活着，重新计时
-      onDelta(delta.text);
-    });
+    // 先挂监听再发请求，否则首批增量可能在挂上之前就到了。
+    // 正文增量与活动心跳都算「服务端还在响应」，各自按 streamId 过滤掉别的请求。
+    unlisten = await listenAiStream(
+      (delta) => {
+        if (delta.streamId !== streamId) return;
+        resetWatchdog();
+        onDelta(delta.text);
+      },
+      (activity) => {
+        if (activity.streamId !== streamId) return;
+        resetWatchdog();
+      },
+    );
+    resetWatchdog();
 
     // 与看门狗赛跑：卡住时后者先 reject，把这一轮结束掉并把按钮放开
     return await Promise.race([
-      aiChatStream({ messages: trimHistory(messages), tools, sessionId }, streamId),
-      new Promise<never>((_, reject) => {
-        const arm = () => {
-          watchdogHandle = window.setTimeout(
-            () => reject(new Error(timeoutMessage)),
-            STREAM_IDLE_MS,
-          );
-        };
-        resetWatchdog = () => {
-          window.clearTimeout(watchdogHandle);
-          arm();
-        };
-        arm();
-      }),
+      aiChatStream({ messages, tools, sessionId }, streamId),
+      timeoutPromise,
     ]);
   } finally {
     // 清理看门狗：不清理虽然无害（已结束的 Promise 再 reject 是空操作），
@@ -1149,74 +1216,6 @@ async function requestStreamReply(options: {
     // 必须取消监听：否则一次对话留下一个永久监听器，下次的增量会被累加两遍
     unlisten?.();
   }
-}
-
-/**
- * 被裁掉的那部分历史压成一段摘要。
- *
- * **在本地做，不额外调模型** —— 多一次请求既慢又要花钱，而这些内容本来也不复杂：
- * 有价值的只是"问过什么、执行过什么"。保留这两样，早期的上下文就不会彻底消失。
- */
-function summarizeDropped(dropped: AiChatMessage[]): string {
-  // ⚠️ 只取**最近**的这么多条：加载更早之后被裁掉的可能有几百条，
-  // 全塞进摘要等于把上下文重新吃满 —— 摘要的作用是"别忘光"，不是"全记住"。
-  const recent = dropped.length > SUMMARY_MAX_MESSAGES ? dropped.slice(-SUMMARY_MAX_MESSAGES) : dropped;
-  const omitted = dropped.length - recent.length;
-
-  const asked = recent
-    .filter((message) => message.role === 'user')
-    .map((message) => message.content.split('\n')[0].slice(0, 40))
-    .filter(Boolean);
-  // 工具执行结果也是 assistant 消息，但内容以结论句开头，单独收一行更有用
-  const acted = recent
-    .filter((message) => message.role === 'assistant' && message.content.startsWith('已'))
-    .map((message) => message.content.slice(0, 60));
-
-  const parts: string[] = [];
-  if (asked.length > 0) parts.push(`用户此前问过：${asked.join('；')}`);
-  if (acted.length > 0) parts.push(`期间执行过：${acted.join('；')}`);
-  if (parts.length === 0) return '';
-  const head =
-    omitted > 0
-      ? `【更早的对话摘要（另有 ${omitted} 条更早的未纳入）】`
-      : '【更早的对话摘要（原始消息已从上下文移除）】';
-  const text = `${head}${parts.join('。')}。需要细节时请让用户重新说明，不要凭这段摘要编造具体数字。`;
-  // 硬上限兜底：无论裁剪策略以后怎么改，进 prompt 的摘要都不会超过这个长度
-  return text.length > SUMMARY_MAX_CHARS ? `${text.slice(0, SUMMARY_MAX_CHARS)}…（摘要已截断）` : text;
-}
-
-/**
- * 裁剪历史：始终保留 system 消息，其余按"最近 N 条"截断。
- * 目的是先把上下文成本压住 —— 被裁掉的那部分由 summarizeDropped 压成一段摘要，
- * 所以早期上下文不会彻底消失。
- */
-function trimHistory(messages: AiChatMessage[]): AiChatMessage[] {
-  const systems = messages.filter((message) => message.role === 'system');
-  const rest = messages.filter((message) => message.role !== 'system');
-  const cutIndex = Math.max(0, rest.length - MAX_HISTORY_MESSAGES);
-  const kept = rest.slice(cutIndex);
-  // 被裁掉的部分不直接丢：压成一段摘要，作为额外的 system 内容带上。
-  // （两个协议的构造都会把 system 消息提出去，所以放这里是对的。）
-  const droppedSummary = cutIndex > 0 ? summarizeDropped(rest.slice(0, cutIndex)) : '';
-
-  // **只保留最近一条消息里的图片**。
-  // 图片是 base64 进请求的，而对话无状态、整个历史每轮重发 ——
-  // 一堆历史截图会让每轮请求变成好几 MB。旧图对"回答当前这个问题"帮助很小，
-  // 保留最近一张就够（用户通常就是针对刚发的图提问）。
-  let seenLatestImage = false;
-  const trimmed = [...kept].reverse().map((message) => {
-    if (!message.images || message.images.length === 0) return message;
-    if (!seenLatestImage) {
-      seenLatestImage = true;
-      return message;
-    }
-    return { ...message, images: undefined };
-  });
-
-  const summaryMessage: AiChatMessage[] = droppedSummary
-    ? [{ role: 'system', content: droppedSummary }]
-    : [];
-  return [...systems, ...summaryMessage, ...trimmed.reverse()];
 }
 
 /**

@@ -7,6 +7,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { buildRequestMessages, looksLikeActionRequest } from './aiContext';
+import { MAX_TOOL_OUTPUT_CHARS } from './aiHistory';
 import type { AiChatMessage } from '../../types/ai';
 
 const user = (content: string): AiChatMessage => ({ role: 'user', content });
@@ -54,5 +55,31 @@ describe('looksLikeActionRequest', () => {
   it('只看最近两条用户消息，更早的指令不会一直生效', () => {
     const history = [user('把回收站删了'), assistant('已处理'), user('谢谢'), assistant('不客气')];
     expect(looksLikeActionRequest(history, '顺便问下缩略图是什么')).toBe(false);
+  });
+});
+
+describe('buildRequestMessages：摘要与工具结果上限', () => {
+  it('滚动摘要作为独立 system 消息紧跟主提示，不混进对话历史', () => {
+    const converted = buildRequestMessages(
+      [user('早先的问题'), assistant('早先的回答')],
+      'junk-clean',
+      null,
+      'p1',
+      false,
+      '【更早的对话摘要】\n- 用户：早先的问题 → 助手：早先的回答',
+    );
+    expect(converted[0].role).toBe('system');
+    expect(converted[1].role).toBe('system');
+    expect(converted[1].content).toContain('更早的对话摘要');
+    expect(converted.slice(2).every((message) => message.role !== 'system')).toBe(true);
+  });
+
+  it('本地工具结果发出去时按上限截断，并保留用户侧语义', () => {
+    const longOutput = toolOutput('x'.repeat(MAX_TOOL_OUTPUT_CHARS + 20));
+    const converted = buildRequestMessages([longOutput], 'junk-clean', null, 'p1');
+    const delivered = converted.find((message) => message.content.includes('工具结果过长'));
+    expect(delivered).toBeDefined();
+    expect(delivered?.role).toBe('user');
+    expect(delivered?.content).toContain('原文');
   });
 });

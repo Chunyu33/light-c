@@ -77,15 +77,45 @@ export interface AiStreamDelta {
 }
 
 /**
- * 监听流式增量。返回取消监听的函数。
+ * 流活动心跳，与后端 commands/ai.rs 的 AiStreamActivity 对应。
  *
- * 注意：调用方必须在结束（成功或失败）时取消监听 —— 否则一次对话会留下一个
- * 永久监听器，下次对话的增量就会被累加两遍。
+ * 只在没有正文增量到达、但服务端仍在产出数据时发送（思考模式的 reasoning_content、
+ * 流式 tool_calls 参数分片等）—— 前端据此刷新看门狗，避免长思考被误判成卡死。
+ */
+export interface AiStreamActivity {
+  streamId: string;
+}
+
+/**
+ * 监听流式事件。返回取消监听的函数。
+ *
+ * - `onDelta`：正文增量；
+ * - `onActivity`：无正文但仍在响应的活动心跳（可选）。
+ *
+ * 注意：调用方必须在结束（成功或失败）时取消监听 —— 否则一次对话会留下
+ * 永久监听器，下次对话的增量就会被累加两遍。两个事件会一起解绑。
  */
 export async function listenAiStream(
   onDelta: (delta: AiStreamDelta) => void,
+  onActivity?: (activity: AiStreamActivity) => void,
 ): Promise<() => void> {
-  return listen<AiStreamDelta>('ai-stream-delta', (event) => onDelta(event.payload));
+  const unlistenDelta = await listen<AiStreamDelta>('ai-stream-delta', (event) =>
+    onDelta(event.payload),
+  );
+  if (!onActivity) return unlistenDelta;
+  try {
+    const unlistenActivity = await listen<AiStreamActivity>('ai-stream-activity', (event) =>
+      onActivity(event.payload),
+    );
+    return () => {
+      unlistenDelta();
+      unlistenActivity();
+    };
+  } catch (error) {
+    // 第二个监听没挂上时不能让第一个泄漏；否则一次对话就永久多一个增量监听
+    unlistenDelta();
+    throw error;
+  }
 }
 
 /**
@@ -149,6 +179,24 @@ export async function saveAiAttachment(dataBase64: string, mediaType: string): P
 /** 读回一张附件，返回可直接放进 <img src> 的 data URL；文件不在时返回空串。 */
 export async function readAiAttachment(name: string): Promise<string> {
   return invoke<string>('read_ai_attachment', { name });
+}
+
+/** 原生选图对话框选回的一张图片（data URL 由后端读出，前端再构造 File 压缩）。 */
+export interface AiPickedImage {
+  name: string;
+  mediaType: string;
+  dataUrl: string;
+}
+
+/** 原生选图结果：`total` 是对话框里的选中总数，`items` 最多包含 `maxFiles` 张。 */
+export interface AiPickedImages {
+  items: AiPickedImage[];
+  total: number;
+}
+
+/** 打开系统图片选择框（原生对话框），返回最多 `maxFiles` 张图片的 data URL。 */
+export async function pickAiImages(maxFiles: number): Promise<AiPickedImages> {
+  return invoke<AiPickedImages>('pick_ai_images', { maxFiles });
 }
 
 /** 追加一条会话消息到本地文件（{AI数据目录}/ai/sessions/{模块}/{日期}.jsonl）。 */

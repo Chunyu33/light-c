@@ -215,6 +215,7 @@ pub fn run() {
             ai_chat_stream,
             save_ai_attachment,
             read_ai_attachment,
+            pick_ai_images,
             append_ai_session_message,
             load_ai_session,
             load_ai_session_range,

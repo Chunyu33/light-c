@@ -22,6 +22,10 @@
   },
   "resizeHint": "Drag to resize, double-click to reset",
   "resizeHintCustom": "Drag to resize, double-click to reset",
+  "contextCompressed": "Context condensed",
+  "contextCompressedHint": "Earlier turns are folded into a summary for the model; the full log stays visible here.",
+  "panelOpacity": "Panel opacity",
+  "panelOpacityHint": "Drag to adjust panel opacity, double-click to reset",
   "tool": {
     "selectNotFound": "Those items are no longer there. The data may have changed; please scan again.",
     "selected": "Selected {{count}} for you: {{names}}. Delete them from the page when you are ready.",

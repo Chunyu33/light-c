@@ -87,6 +87,14 @@ pub struct AiStreamDelta {
     pub text: String,
 }
 
+/// 流活动心跳：这一段收到了服务端数据、但没有正文增量（思考模式的思维链、
+/// 流式工具参数分片等）。前端据此刷新看门狗，长思考不会被误判成卡死。
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiStreamActivity {
+    pub stream_id: String,
+}
+
 /// 保存一张对话里的图片附件，返回文件名（前端把它写进会话记录）。
 #[tauri::command]
 pub fn save_ai_attachment(data_base64: String, media_type: String) -> Result<String, String> {
@@ -97,6 +105,63 @@ pub fn save_ai_attachment(data_base64: String, media_type: String) -> Result<Str
 #[tauri::command]
 pub fn read_ai_attachment(name: String) -> Result<String, String> {
     crate::ai::read_attachment(&name)
+}
+
+/// 原生对话框选回的一张图片：前端据此构造 File，再走与粘贴相同的压缩流程。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPickedImage {
+    pub name: String,
+    pub media_type: String,
+    pub data_url: String,
+}
+
+/// 原生选图结果：`total` 是对话框里选中的总数（可能大于实际读回的 items）。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPickedImages {
+    pub items: Vec<AiPickedImage>,
+    pub total: usize,
+}
+
+/// 打开系统图片选择框，读回最多 `max_files` 张图片（data URL）。
+///
+/// 为什么不用 `<input type="file">`：WebView2 在部分运行环境（如管理员提权）下
+/// 点击不弹系统选择框，改走 Tauri 原生对话框 + 后端读文件，前端只收结果。
+#[tauri::command]
+pub async fn pick_ai_images(
+    app: tauri::AppHandle,
+    max_files: usize,
+) -> Result<AiPickedImages, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    if max_files == 0 {
+        return Ok(AiPickedImages { items: Vec::new(), total: 0 });
+    }
+    let selected = app
+        .dialog()
+        .file()
+        .set_title("选择图片")
+        .add_filter("图片", crate::ai::PICK_IMAGE_EXTENSIONS)
+        .blocking_pick_files();
+    let Some(files) = selected else {
+        return Ok(AiPickedImages { items: Vec::new(), total: 0 });
+    };
+    let total = files.len();
+    let mut items = Vec::with_capacity(total.min(max_files));
+    for file in files.into_iter().take(max_files) {
+        let path = file
+            .into_path()
+            .map_err(|error| format!("无法读取所选文件：{}", error))?;
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("image")
+            .to_string();
+        let (media_type, data_url) = crate::ai::read_picked_image(&path)?;
+        items.push(AiPickedImage { name, media_type, data_url });
+    }
+    Ok(AiPickedImages { items, total })
 }
 
 /// 追加一条会话消息。
@@ -160,15 +225,29 @@ pub async fn ai_chat_stream(
 
     let emitter = app.clone();
     let event_stream_id = stream_id.clone();
-    crate::ai::chat_stream(request, move |delta: &str| {
-        // 事件发送失败不作为致命错误：命令的返回值里还有完整正文
-        let _ = emitter.emit(
-            "ai-stream-delta",
-            AiStreamDelta {
-                stream_id: event_stream_id.clone(),
-                text: delta.to_string(),
-            },
-        );
-    })
+    let activity_emitter = app.clone();
+    let activity_stream_id = stream_id.clone();
+    crate::ai::chat_stream(
+        request,
+        move |delta: &str| {
+            // 事件发送失败不作为致命错误：命令的返回值里还有完整正文
+            let _ = emitter.emit(
+                "ai-stream-delta",
+                AiStreamDelta {
+                    stream_id: event_stream_id.clone(),
+                    text: delta.to_string(),
+                },
+            );
+        },
+        move || {
+            // 活动心跳同样只是辅助信号：发不出去不影响本轮最终返回值
+            let _ = activity_emitter.emit(
+                "ai-stream-activity",
+                AiStreamActivity {
+                    stream_id: activity_stream_id.clone(),
+                },
+            );
+        },
+    )
     .await
 }

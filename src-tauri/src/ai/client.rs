@@ -691,13 +691,18 @@ struct StreamOutcome {
 /// 收完整个流：增量逐个交给 `on_delta`，返回累积正文、工具调用与思维链。
 ///
 /// 超时是**空闲超时**而不是整段超时：长回答慢慢吐是正常的，"一个字节都不来"才该断。
-async fn consume_stream<F>(
+/// `on_activity` 在「收到了数据、但这一段没有正文增量」时调用（思考模式的
+/// `reasoning_content`、流式 tool_calls 参数分片等）—— 上层据此向前端发活动心跳，
+/// 避免前端看门狗把长思考误判成卡死。
+async fn consume_stream<F, A>(
     response: &mut reqwest::Response,
     protocol: AiProtocol,
     on_delta: &mut F,
+    on_activity: &mut A,
 ) -> Result<StreamOutcome, String>
 where
     F: FnMut(&str),
+    A: FnMut(),
 {
     let mut decoder = StreamDecoder::new(protocol);
     let mut full = String::new();
@@ -718,9 +723,16 @@ where
         // 直接把字节喂给解码器：**不能在这里按分片解码** ——
         // 网络分片边界可能落在一个多字节字符中间，那样一个汉字会被解成两个替换字符，
         // 而这段文本既要实时显示、也要写进会话记录。解码在解码器里按"完整行"做。
+        let mut saw_delta = false;
         for delta in decoder.push_bytes(&chunk) {
+            saw_delta = true;
             full.push_str(&delta);
             on_delta(&delta);
+        }
+        // 这一片有数据但没有正文（思维链 / tool_calls 分片 / SSE 心跳注释）：
+        // 告诉上层连接还活着。正文增量本身已能刷新看门狗，不额外发心跳。
+        if !saw_delta {
+            on_activity();
         }
         if decoder.finished {
             break;
@@ -849,12 +861,18 @@ pub async fn fetch_models() -> Result<Vec<String>, String> {
 }
 
 /// 流式对话：每收到一段增量就调用一次 `on_delta`，最后返回完整正文。
+/// 没有正文增量但有流数据时调用 `on_activity`（见 `consume_stream` 的说明）。
 ///
 /// 用 `reqwest::Response::chunk()` 增量读取 —— 它不需要额外依赖，也不要求开 feature
 /// （`bytes_stream()` 会引入 futures-util）。SSE 的拆包与协议差异交给 stream.rs。
-pub async fn chat_stream<F>(request: AiChatRequest, mut on_delta: F) -> Result<AiChatReply, String>
+pub async fn chat_stream<F, A>(
+    request: AiChatRequest,
+    mut on_delta: F,
+    mut on_activity: A,
+) -> Result<AiChatReply, String>
 where
     F: FnMut(&str),
+    A: FnMut(),
 {
     let (protocol, base_url, api_key, model) = resolve_connection()?;
     let model = request.model.clone().unwrap_or(model);
@@ -876,7 +894,7 @@ where
     .await?;
 
     // 边收边发：用户能立刻看到字出来，而不是等整段返回
-    let outcome = consume_stream(&mut response, protocol, &mut on_delta).await?;
+    let outcome = consume_stream(&mut response, protocol, &mut on_delta, &mut on_activity).await?;
     let (content, tool_calls) = finalize_reply(outcome.content, outcome.tool_calls, &request.tools);
 
     // 只有正文空**且**没有工具调用才算真的没内容：

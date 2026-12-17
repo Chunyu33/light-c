@@ -22,6 +22,10 @@
   },
   "resizeHint": "拖曳調整大小，雙擊恢復預設",
   "resizeHintCustom": "拖曳調整大小，雙擊恢復預設",
+  "contextCompressed": "上下文已壓縮",
+  "contextCompressedHint": "較早的對話已摺疊成摘要傳給模型，介面仍保留完整紀錄。",
+  "panelOpacity": "面板不透明度",
+  "panelOpacityHint": "拖曳調整面板不透明度，雙擊恢復預設",
   "tool": {
     "selectNotFound": "找不到你說的這些項目，資料可能已經變動，請重新掃描後再試。",
     "selected": "已依你的要求勾選 {{count}} 項：{{names}}。確認無誤後可以在介面上執行刪除。",
