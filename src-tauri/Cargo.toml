@@ -1,6 +1,6 @@
 [package]
 name = "LightC"
-version = "2.19.5"
+version = "2.20.0"
 description = "Windows C盘智能清理工具"
 authors = ["Evan Lau"]
 edition = "2021"
