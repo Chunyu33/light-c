@@ -463,6 +463,50 @@ mod tests {
     }
 
     #[test]
+    fn single_bar_dsml_markup_is_recognized_and_removed() {
+        // Issue #123 实测：DeepSeek-V4.1-Flash 的 DSML 两侧各只有一个全角竖线，
+        // 且标签名带前导空格；旧解析器只认双竖线，导致这段原文直接显示给用户。
+        let bar = "\u{ff5c}";
+        let content = format!(
+            "我先看一下这个目录里实际有什么。\n\
+             <{bar}DSML{bar} calls>\n\
+             <{bar}DSML{bar} invoke name=\"read_item_detail\">\n\
+             <{bar}DSML{bar} parameter name=\"path\" string=\"true\">C:\\Users\\chunyu\\AppData\\Local\\Temp</{bar}DSML{bar} parameter>\n\
+             </{bar}DSML{bar} invoke>\n\
+             </{bar}DSML{bar} calls>"
+        );
+        let (calls, cleaned) = extract_inline_tool_calls(&content);
+        assert_eq!(calls.len(), 1, "V4.1 单竖线 DSML 应被认出，实际正文: {}", cleaned);
+        assert_eq!(calls[0].name, "read_item_detail");
+        // 模型写的参数名是 path，别名要能映射成 item_id
+        assert_eq!(
+            calls[0].arguments.get("item_id").and_then(|value| value.as_str()),
+            Some("C:\\Users\\chunyu\\AppData\\Local\\Temp")
+        );
+        assert!(!cleaned.contains("DSML"), "标记不该留在正文里: {}", cleaned);
+        assert!(!cleaned.contains("read_item_detail"), "调用块不该留在正文里: {}", cleaned);
+        assert!(cleaned.contains("我先看一下这个目录里实际有什么。"), "正文要留下: {}", cleaned);
+    }
+
+    #[test]
+    fn single_bar_dsml_wrapper_alone_leaves_no_leftovers() {
+        let bar = "\u{ff5c}";
+        let content = format!("说明文字\n<{bar}DSML{bar} calls>\n</{bar}DSML{bar} calls>");
+        let (calls, cleaned) = extract_inline_tool_calls(&content);
+        assert!(calls.is_empty());
+        assert!(!cleaned.contains("calls"), "包装标签不该留在正文里: {}", cleaned);
+        assert!(cleaned.contains("说明文字"));
+    }
+
+    #[test]
+    fn plain_text_mentioning_dsml_keeps_its_blank_lines() {
+        let content = "DSML 是模型的一种工具调用标记。\n\n它没有竖线时不是调用。";
+        let (calls, cleaned) = extract_inline_tool_calls(content);
+        assert!(calls.is_empty());
+        assert_eq!(cleaned, content);
+    }
+
+    #[test]
     fn dsml_wrapper_alone_leaves_no_leftovers() {
         // 只有外层包装、没有真正的调用：不该产出调用，也不该把 `<calls>` 留在正文里
         let content = "说明文字\n<｜｜DSML｜｜ calls>\n</｜｜DSML｜｜ calls>";
@@ -570,14 +614,27 @@ fn normalize_dsml(content: &str) -> String {
     if !content.contains("DSML") {
         return content.to_string();
     }
-    content
-        // ⚠️ 顺序很关键：DSML 前缀后面**带一个空格**（`<｜｜DSML｜｜ invoke`），
-        // 所以带空格的写法必须先替换 —— 先替换不带空格的，剩下的 `< invoke` 就再也匹配不上了。
-        .replace("</｜｜DSML｜｜ ", "</")
-        .replace("</｜｜DSML｜｜", "</")
-        .replace("<｜｜DSML｜｜ ", "<")
-        .replace("<｜｜DSML｜｜", "<")
-        // 外层 `<calls>` 只是包装（解析器只认 `<invoke>`），去掉免得残留在正文里
+
+    // DeepSeek 的 DSML 标记有两种竖线写法：
+    //   · 旧编码 / 现有单测：两侧各**两个**全角竖线（U+FF5C）；
+    //   · V4.1（Issue #123）：两侧各**一个**全角竖线。
+    // 两种都要归一化，否则 V4.1 的调用标记会原样留在正文里、工具也不执行。
+    // 每个写法内部的替换顺序仍不能乱：标记后带一个空格再跟标签名，
+    // 所以必须先替换带空格的写法，再做无空格兜底 —— 反过来会留下带空格的残段匹配不上。
+    const DSML_BARS: [&str; 2] = ["\u{ff5c}\u{ff5c}", "\u{ff5c}"];
+    let mut normalized = content.to_string();
+    for bars in DSML_BARS {
+        let marker = format!("{bars}DSML{bars}");
+        // 结束标签：带 DSML 前缀的 close tag 归一化成普通 close tag
+        normalized = normalized
+            .replace(&format!("</{marker} "), "</")
+            .replace(&format!("</{marker}"), "</")
+            // 开始标签：带 DSML 前缀的 open tag 归一化成普通 open tag
+            .replace(&format!("<{marker} "), "<")
+            .replace(&format!("<{marker}"), "<");
+    }
+    normalized
+        // 外层 calls 包装解析器不认，去掉免得残留在正文里
         .replace("<calls>", "")
         .replace("</calls>", "")
 }

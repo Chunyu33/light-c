@@ -653,6 +653,12 @@ async fn send_with_reasoning_fallback(
 /// ⚠️ **会改数据的工具仍然必须在本轮声明里**，这条底线不动。
 const READ_ONLY_TOOL_NAMES: [&str; 2] = [TOOL_READ_ITEMS, TOOL_READ_ITEM_DETAIL];
 
+/// 正文是否带内联工具标记：决定兜底清理结果要不要覆盖原文。
+/// 普通回答不碰：extract_inline_tool_calls 会顺手折叠空行与去首尾空白，不该改正常 Markdown。
+fn has_inline_markup(content: &str) -> bool {
+    content.contains("DSML") || content.contains("<invoke") || content.contains("<tool_call")
+}
+
 /// 收尾：正文兜底解析 + 只保留本次声明过的工具（只读工具恒放行）。
 fn finalize_reply(
     mut content: String,
@@ -665,6 +671,11 @@ fn finalize_reply(
         let (inline_calls, cleaned) = extract_inline_tool_calls(&content);
         if !inline_calls.is_empty() {
             tool_calls = inline_calls;
+            content = cleaned;
+        } else if has_inline_markup(&content) {
+            // 兜底解析没产出调用，但原文确实带内联标记（未知工具 / 只有外层包装 / 残缺块）：
+            // 认不出就只清理、不执行，否则标记会原样显示给用户。
+            // 只对带标记的文本采用清理结果，避免普通回复被折叠空行、去首尾空白。
             content = cleaned;
         }
     }
@@ -1257,5 +1268,30 @@ mod tests {
         let declared = vec!["select_items".to_string()];
         let (_, declared_calls) = finalize_reply(write_content.to_string(), Vec::new(), &declared);
         assert_eq!(declared_calls.len(), 1);
+    }
+
+    #[test]
+    fn unrecognized_inline_markup_is_cleaned_instead_of_leaking_to_the_user() {
+        // 未声明的工具：不执行，但标记也必须从正文里去掉
+        let unknown = "说明文字\n<invoke name=\"run_shell\"><parameter name=\"cmd\">dir</parameter></invoke>";
+        let (cleaned, calls) = finalize_reply(unknown.to_string(), Vec::new(), &[]);
+        assert!(calls.is_empty(), "未声明的工具不能执行");
+        assert!(!cleaned.contains("invoke"), "工具标记不该显示给用户: {}", cleaned);
+        assert!(cleaned.contains("说明文字"));
+
+        // 只有外层 DSML 包装（单竖线）同样只清理不执行
+        let bar = "\u{ff5c}";
+        let wrapper = format!("说明文字\n<{bar}DSML{bar} calls>\n</{bar}DSML{bar} calls>");
+        let (cleaned, calls) = finalize_reply(wrapper, Vec::new(), &[]);
+        assert!(calls.is_empty());
+        assert_eq!(cleaned.trim(), "说明文字");
+    }
+
+    #[test]
+    fn plain_reply_keeps_its_blank_lines_through_finalize() {
+        let plain = "第一段\n\n第二段";
+        let (cleaned, calls) = finalize_reply(plain.to_string(), Vec::new(), &[]);
+        assert!(calls.is_empty());
+        assert_eq!(cleaned, plain, "普通回复不该被折叠空行或去空白");
     }
 }
