@@ -64,6 +64,7 @@ import {
   fitToolMessagesForTurn,
   formatHistorySummary,
   resolveContextWindowTokens,
+  trimReasoningEntries,
   type HistorySummaryState,
 } from './aiHistory';
 import { getModuleDataSummary } from './moduleDataRegistry';
@@ -241,14 +242,15 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
     });
   }, []);
 
-  /** 记住某条回答的思考过程快照（只在本次运行内可展开查看，不落盘）。 */
+  /** 记住某条回答的思考过程快照（只在本次运行内可展开查看，不落盘）。
+      每模块按最近 30 条 / 20 万字符裁剪，超出丢最旧，避免长聊时内存只增不减。 */
   const rememberReasoning = useCallback(
     (moduleId: string, messageId: string | undefined, reasoning: string | undefined) => {
       const text = reasoning?.trim();
       if (!messageId || !text) return;
       setReasoningByModule((previous) => ({
         ...previous,
-        [moduleId]: { ...(previous[moduleId] ?? {}), [messageId]: text },
+        [moduleId]: trimReasoningEntries({ ...(previous[moduleId] ?? {}), [messageId]: text }),
       }));
     },
     [],

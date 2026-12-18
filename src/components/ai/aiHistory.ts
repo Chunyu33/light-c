@@ -546,6 +546,37 @@ export function formatHistorySummary(state: HistorySummaryState): string {
   ].join('\n');
 }
 
+/** 展示用思考快照：每个模块最多保留的条数与总字符预算，超出按插入顺序丢最旧。 */
+export const MAX_REASONING_ENTRIES_PER_MODULE = 30;
+export const MAX_REASONING_CHARS_PER_MODULE = 200_000;
+
+/**
+ * 裁剪某模块的思考快照（`messageId → 思考文本`）。
+ *
+ * 只用于界面展开查看，不参与协议与上下文；若不裁剪，长聊时每个模块会随回答条数
+ * 只增不减。超出条数或字符预算时从最旧的消息开始丢，至少保留最新一条
+ * （哪怕它单个就超出字符预算——删了它，当前回答的思考就没法展开看）。
+ */
+export function trimReasoningEntries(
+  entries: Record<string, string>,
+  maxEntries = MAX_REASONING_ENTRIES_PER_MODULE,
+  maxChars = MAX_REASONING_CHARS_PER_MODULE,
+): Record<string, string> {
+  const keys = Object.keys(entries);
+  let total = keys.reduce((sum, key) => sum + entries[key].length, 0);
+  if (keys.length <= maxEntries && total <= maxChars) return entries;
+  const next = { ...entries };
+  let remaining = keys.length;
+  for (const key of keys) {
+    if (remaining <= maxEntries && total <= maxChars) break;
+    if (remaining <= 1) break;
+    delete next[key];
+    total -= entries[key].length;
+    remaining -= 1;
+  }
+  return next;
+}
+
 /** 取第一条非空行并折叠空白。 */
 function firstLine(content: string, limit: number): string {
   const line =

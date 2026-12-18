@@ -22,6 +22,7 @@ import {
   REQUEST_INPUT_TOKEN_BUDGET,
   resolveContextWindowTokens,
   SUMMARY_MAX_CHARS,
+  trimReasoningEntries,
   truncateToTokenBudget,
 } from './aiHistory';
 import type { AiChatMessage } from '../../types/ai';
@@ -416,5 +417,29 @@ describe('fitToolMessagesForTurn：整次工具预算', () => {
     const fitted = fitToolMessagesForTurn([toolOutput('甲'.repeat(100), 1)], 0);
     expect(fitted.messages).toEqual([]);
     expect(fitted.usedTokens).toBe(0);
+  });
+});
+
+describe('trimReasoningEntries：展示用思考快照裁剪', () => {
+  it('未超出预算时原样返回（同一个引用，不触发多余渲染）', () => {
+    const entries = { 'm1': '思考一', 'm2': '思考二' };
+    expect(trimReasoningEntries(entries, 2, 100)).toBe(entries);
+  });
+
+  it('超出条数时从最旧的消息开始丢，保留最新一条', () => {
+    const trimmed = trimReasoningEntries({ m1: '一', m2: '二', m3: '三', m4: '四' }, 2, 100);
+    expect(Object.keys(trimmed)).toEqual(['m3', 'm4']);
+  });
+
+  it('超出字符预算时按插入顺序丢最旧，直到回到预算内', () => {
+    const trimmed = trimReasoningEntries({ m1: 'a'.repeat(60), m2: 'b'.repeat(60), m3: 'c'.repeat(60) }, 10, 120);
+    expect(Object.keys(trimmed)).toEqual(['m2', 'm3']);
+  });
+
+  it('最新一条自身就超出字符预算时仍保留它', () => {
+    const huge = '字'.repeat(300);
+    const trimmed = trimReasoningEntries({ m1: '旧'.repeat(10), m2: huge }, 10, 100);
+    expect(Object.keys(trimmed)).toEqual(['m2']);
+    expect(trimmed.m2).toBe(huge);
   });
 });
