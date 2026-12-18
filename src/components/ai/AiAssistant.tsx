@@ -12,31 +12,62 @@ import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   aiChatStream,
+  aiListDirectory,
+  aiReadFile,
   appendAiSessionMessage,
   clearAiModuleSession,
   getAiConfig,
   listenAiStream,
-  loadAiSessionRange,
+  loadAiSessionPage,
+  loadAiSummary,
   localDateKey,
   readAiAttachment,
   saveAiAttachment,
+  saveAiSummary,
   saveAiProfile,
-  shiftDateKey,
+  truncateAiSessionFrom,
 } from '../../api/ai';
 import type { AiSessionMessage } from '../../api/ai';
-import type { AiChatMessage, AiChatReply, AiPublicConfig, AiToolCall } from '../../types/ai';
+import type {
+  AiChatMessage,
+  AiChatProducer,
+  AiChatReply,
+  AiPublicConfig,
+  AiToolCall,
+} from '../../types/ai';
 import { AiChatPanel } from './AiChatPanel';
 import { AiMarkIcon } from './AiMarkIcon';
-import { buildRequestMessages, getModuleDisplayName, looksLikeActionRequest } from './aiContext';
 import {
+  buildSystemPrompt,
+  estimateRequestMessageTokens,
+  getModuleDisplayName,
+  normalizeOutboundMessages,
+  producerForProfile,
+} from './aiContext';
+import { formatFileToolError, formatDirectoryListing, formatReadFileResult } from './aiFileTools';
+import {
+  TOOL_LIST_DIRECTORY,
+  TOOL_READ_FILE,
+  buildToolPolicy,
+  toolsForRound,
+} from './aiToolPolicy';
+import {
+  HISTORY_TOKEN_BUDGET,
+  MAX_TURN_TOOL_OUTPUT_TOKENS,
+  REQUEST_INPUT_TOKEN_BUDGET,
+  SUMMARY_MAX_CHARS,
+  TOOL_SCHEMA_TOKEN_RESERVE,
   buildHistoryWindow,
-  capToolOutput,
+  emptySummaryState,
+  estimateOutboundMessages,
+  estimateTokens,
+  fitToolMessagesForTurn,
   formatHistorySummary,
   type HistorySummaryState,
 } from './aiHistory';
 import { getModuleDataSummary } from './moduleDataRegistry';
 import { getModuleActions } from './moduleActionRegistry';
-import type { AiDeleteOutcome, AiDeleteTargetSummary, ModuleActions } from './moduleActionRegistry';
+import type { AiDeleteOutcome, AiDeleteTargetSummary } from './moduleActionRegistry';
 import { formatReadPage } from './useAiModuleBridge';
 import { clearAiAsk, useAiAskRequest } from './aiAsk';
 import { notifyAiConfigChanged, subscribeAiConfig } from './aiConfigSignal';
@@ -55,13 +86,18 @@ const HISTORY_PAGE_SIZE = 40;
 const MAX_LOADED_HISTORY = 200;
 
 /**
- * 一次提问最多跑几轮请求。
+ * 工具轮次的兜底值：正常情况下由「设置 · AI 助手」里的 `maxToolRounds` 决定（默认 8、2~20）。
+ * 该数值是“可调用工具的轮数”，循环末尾还会固定再给一轮不带工具的强制作答。
  *
  * 一轮 = 一次请求，而且**只有第一轮声明工具** —— 原因见 `handleSend` 里的详细说明
- *（带 `tools` 的后续请求会被思考模式要求回传那一轮的思维链，而我们拿不出来）。
- * 所以实际形态就是"查一次 → 据此作答"两轮；留 3 是给兜底重试留余量。
+ * （带 `tools` 的后续请求会被思考模式要求回传那一轮的思维链，而我们拿不出来）。
+ * 配置还没加载到或异常时按 8 轮；结束后照旧走"最后一轮强制作答"。
  */
-const MAX_TOOL_ROUNDS = 3;
+const FALLBACK_TOOL_ROUNDS = 8;
+const MIN_TOOL_ROUNDS = 2;
+const MAX_TOOL_ROUNDS = 20;
+/** 剩余工具上下文预算低于这个值就不再继续查，直接把已有结果交给模型作答。 */
+const MIN_TOOL_CONTINUE_TOKENS = 256;
 
 /**
  * 前端看门狗：这么久没有收到任何流活动（正文增量或活动心跳）就判定卡住。
@@ -89,6 +125,18 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
    * 不会出现在旧驱动的面板里（Evan 反馈过这个串台）。
    */
   const [historyByModule, setHistoryByModule] = useState<Record<string, AiChatMessage[]>>({});
+  /** 与 state 同步的即时镜像：发送前可能刚 await 过加载，不能读渲染闭包里的旧值。 */
+  const historyByModuleRef = useRef<Record<string, AiChatMessage[]>>({});
+  historyByModuleRef.current = historyByModule;
+  const updateModuleHistory = useCallback(
+    (moduleId: string, updater: (messages: AiChatMessage[]) => AiChatMessage[]) => {
+      const previous = historyByModuleRef.current;
+      const nextForModule = updater(previous[moduleId] ?? []);
+      historyByModuleRef.current = { ...previous, [moduleId]: nextForModule };
+      setHistoryByModule(historyByModuleRef.current);
+    },
+    [],
+  );
   /**
    * 某模块的会话上下文**是否已压缩**（存在滚动摘要）。
    * 只服务于面板顶部的低干扰标记；摘要本体仍在 ref 里，不改这里避免每次发送整份状态进渲染。
@@ -97,6 +145,8 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
   /** 某个模块是否还有更早的历史没加载（界面据此显示「加载更早」） */
   const [hasEarlierByModule, setHasEarlierByModule] = useState<Record<string, boolean>>({});
   const [isLoadingEarlier, setIsLoadingEarlier] = useState(false);
+  /** 同步锁：按钮 disabled 要等下一次渲染，同一帧的第二次点击/重试只能靠 ref 立即挡住。 */
+  const loadingEarlierRef = useRef(false);
   /** 「清空对话」的二次确认（清空是**所有日期**，不能只靠点一下） */
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [isSending, setIsSending] = useState(false);
@@ -133,8 +183,14 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
 
   // 用 ref 保存"正在请求"的标记，避免快速连点导致并发请求
   const sendingRef = useRef(false);
+  /** 清空对话时递增；旧的异步请求在每个 await 后都要对不上这个代次并停止回写。 */
+  const generationRef = useRef(0);
   // 已经向磁盘要过历史的模块，避免来回切换时反复读文件
   const loadedModulesRef = useRef<Set<string>>(new Set());
+  /** 每个模块只允许一个正在进行的首次加载；handleSend 会等待同一 Promise，避免绕过加载。 */
+  const loadingModulesRef = useRef<Map<string, Promise<void>>>(new Map());
+  /** 每个模块“加载更早”的游标（后端给出，前端不再自己算日期）。 */
+  const earlierCursorByModuleRef = useRef<Record<string, string | null>>({});
   /**
    * 每个模块一份滚动摘要状态（按模块隔离，和 historyByModule 同一生命周期）。
    * 只是增量折叠用的内部状态，不参与渲染 —— 放 ref 里避免每次发送都多一轮重渲染。
@@ -222,6 +278,11 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
         : undefined,
     [aiConfig],
   );
+  /** 思维链只在这个完整签名一致时回传；仅 profileId 相同不够。 */
+  const activeProducer = useMemo(
+    () => (activeProfile ? producerForProfile(activeProfile) : null),
+    [activeProfile],
+  );
 
   /**
    * 能不能对话：**配好服务商即可**，不再要求必须有密钥。
@@ -258,36 +319,96 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
   );
   const currentHistory = historyByModule[activeModuleId ?? ''] ?? [];
 
-  /** 写一条消息到该模块的历史（内存）。顺手补 `at`：跨天加载后靠它插日期分隔线。 */
+  /** 写一条消息到该模块的历史（内存）。补齐稳定 id 与 at，并把同一个对象返回给落盘复用。 */
   const pushMessage = useCallback((moduleId: string, message: AiChatMessage) => {
-    const stamped = message.at === undefined ? { ...message, at: Date.now() } : message;
-    setHistoryByModule((previous) => ({
-      ...previous,
-      [moduleId]: [...(previous[moduleId] ?? []), stamped],
-    }));
-  }, []);
+    const stamped = stampMessage(message);
+    updateModuleHistory(moduleId, (messages) => [...messages, stamped]);
+    return stamped;
+  }, [updateModuleHistory]);
 
   /**
-   * 首次进入某个模块时，把当天的历史从磁盘读回来。
-   * 落盘失败、读盘失败都只在控制台报错 —— 会话记录是附属能力，不该阻断对话本身。
+   * 首次进入某个模块时读取最近一页历史、持久化摘要和游标。
+   * 页面从中间切开时把开头连续的 assistant 一并补入，尽量让内存从一轮的用户消息开始。
+   * 读取失败只记日志并解除 Promise，不把整个助手卡死；下次发送会再尝试加载。
    */
-  useEffect(() => {
-    const moduleId = activeModuleId ?? '';
+  const ensureModuleLoaded = useCallback(async (moduleId: string): Promise<void> => {
     if (!moduleId || loadedModulesRef.current.has(moduleId)) return;
-    loadedModulesRef.current.add(moduleId);
-
-    void (async () => {
+    const pending = loadingModulesRef.current.get(moduleId);
+    if (pending) return pending;
+    const generation = generationRef.current;
+    const taskRef: { current?: Promise<void> } = {};
+    const task = (async () => {
       try {
-        const page = await loadAiSessionRange(moduleId, localDateKey(), HISTORY_PAGE_SIZE);
-        setHasEarlierByModule((previous) => ({ ...previous, [moduleId]: page.hasMore }));
-        if (page.messages.length === 0) return;
-        const restored = await restoreMessages(page.messages);
-        setHistoryByModule((previous) => ({ ...previous, [moduleId]: restored }));
+        let page = await loadAiSessionPage(moduleId, null, HISTORY_PAGE_SIZE);
+        if (generationRef.current !== generation) return;
+        let messages = page.messages;
+        let cursor = page.nextCursor;
+        let hasMore = page.hasMore;
+        while (
+          messages[0]?.role === 'assistant' &&
+          hasMore &&
+          cursor &&
+          messages.length < MAX_LOADED_HISTORY
+        ) {
+          const older = await loadAiSessionPage(moduleId, cursor, HISTORY_PAGE_SIZE);
+          if (generationRef.current !== generation) return;
+          messages = [...older.messages, ...messages];
+          cursor = older.nextCursor;
+          hasMore = older.hasMore;
+          if (older.messages.length === 0) break;
+        }
+        const restored = await restoreMessages(messages);
+        if (generationRef.current !== generation) return;
+        let summary: Awaited<ReturnType<typeof loadAiSummary>> = null;
+        try {
+          summary = await loadAiSummary(moduleId);
+        } catch (error) {
+          console.error('读取 AI 历史摘要失败:', error);
+        }
+        if (generationRef.current !== generation) return;
+        updateModuleHistory(moduleId, (current) => mergeRestoredMessages(restored, current));
+        if (restored.length > 0 && summary) {
+          summaryStateByModuleRef.current[moduleId] = summary;
+          const hasSummary = summary.entries.length > 0;
+          setCompressedByModule((previous) =>
+            Boolean(previous[moduleId]) === hasSummary
+              ? previous
+              : { ...previous, [moduleId]: hasSummary },
+          );
+        } else if (restored.length === 0) {
+          resetModuleSummary(moduleId);
+          // 消息已不存在时，旧的摘要缓存不能留着；否则下次新对话可能把上一条对话的摘要读回来。
+          if (summary) {
+            void saveAiSummary(moduleId, emptySummaryState()).catch((error) =>
+              console.error('清理 AI 历史摘要失败:', error),
+            );
+          }
+        }
+        earlierCursorByModuleRef.current[moduleId] = hasMore ? cursor : null;
+        setHasEarlierByModule((previous) => ({
+          ...previous,
+          [moduleId]: hasMore && Boolean(cursor),
+        }));
+        loadedModulesRef.current.add(moduleId);
       } catch (error) {
         console.error('读取 AI 会话历史失败:', error);
+      } finally {
+        // 清空后可能已经为同一模块启动了新一代加载；只能删除自己这一条，
+        // 不能把新加载的 Promise 从表里误删（否则同模块会并发读两次）。
+        if (taskRef.current && loadingModulesRef.current.get(moduleId) === taskRef.current) {
+          loadingModulesRef.current.delete(moduleId);
+        }
       }
     })();
-  }, [activeModuleId]);
+    taskRef.current = task;
+    loadingModulesRef.current.set(moduleId, task);
+    return task;
+  }, [resetModuleSummary, updateModuleHistory]);
+
+  useEffect(() => {
+    const moduleId = activeModuleId ?? '';
+    if (moduleId) void ensureModuleLoaded(moduleId);
+  }, [activeModuleId, ensureModuleLoaded]);
 
   /**
    * 待确认的删除提案。**它不是历史消息**：卡片带回调、不可序列化，
@@ -328,10 +449,10 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
   /**
    * 推一条消息并**同时落盘**：工具执行结果也要进历史，否则切走再回来就看不到。
    *
-   * `extra` 带三件事，前两件是服务端的硬要求：
+   * `extra` 带三件事：
    *   - `reasoningContent`：思考模式的思维链，后续请求必须原样回传，否则 400；
    *   - `localToolOutput`：这条是本地生成的工具结果，发出去时按用户侧内容处理；
-   *   - `producedByProfile`：是哪份档案产出的 —— 换服务商之后这份思维链就不再回传。
+   *   - `producedBy`：模型身份签名 —— 换档案/服务商/地址/模型后不再回传旧思维链。
    */
   const pushAndPersist = useCallback(
     (
@@ -340,24 +461,30 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
       extra?: {
         reasoningContent?: string;
         localToolOutput?: boolean;
-        producedByProfile?: string;
+        producedBy?: AiChatProducer;
         /** 后端回传的实际模型名，只在界面显示 */
         model?: string;
       },
     ) => {
-      const message = {
+      const message = stampMessage({
         role: 'assistant' as const,
         content,
         reasoningContent: extra?.reasoningContent,
         localToolOutput: extra?.localToolOutput,
-        producedByProfile: extra?.producedByProfile,
+        producedBy: extra?.producedBy,
         model: extra?.model,
-      };
+      });
       pushMessage(moduleId, message);
       void appendAiSessionMessage(moduleId, localDateKey(), {
-        ...message,
-        at: Date.now(),
+        id: message.id,
+        role: 'assistant' as const,
+        content: message.content,
+        at: message.at ?? Date.now(),
+        reasoningContent: message.reasoningContent,
+        localToolOutput: message.localToolOutput,
+        producedBy: message.producedBy,
       }).catch((error) => console.error('写入 AI 会话历史失败:', error));
+      return message;
     },
     [pushMessage],
   );
@@ -378,8 +505,11 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
       return;
     }
     setIsDeleting(true);
+    const generation = generationRef.current;
     try {
       const outcome = await actions.deleteItems(ids);
+      // 删除执行期间若用户清空了会话，旧结果不能再写回新对话。
+      if (generationRef.current !== generation) return;
       // 用户可能在删除执行期间切走了模块：结果卡片只贴给发起时那个模块看，
       // 文字记录照旧落进该模块历史（切回去能看到这次删除确实发生过）。
       if (activeModuleIdRef.current === moduleId) setDeleteResult(outcome);
@@ -393,10 +523,13 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
               failed: outcome.failures.length,
             })
           : t('delete.persisted', { count: outcome.deletedCount }),
+        // 这是本地生成的操作结果，不是模型发言；不打标记会让下一轮带 tools 的请求
+        // 把它当成缺少 reasoning_content 的 assistant，服务端可能直接 400。
+        { localToolOutput: true },
       );
     } catch (error) {
       // 失败也要给用户一个明确交代，而不是卡片消失、什么都没发生
-      if (activeModuleIdRef.current === moduleId) {
+      if (generationRef.current === generation && activeModuleIdRef.current === moduleId) {
         setDeleteResult({ deletedCount: 0, failures: [{ name: '', reason: String(error) }] });
       } else {
         console.error('执行删除失败（用户已切走模块）:', error);
@@ -416,26 +549,30 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
    * `allowedTools` 是**本轮声明给模型的那几个工具**：执行前必须再卡一遍。
    */
   const runToolCalls = useCallback(
-    (
+    async (
       moduleId: string,
       calls: AiToolCall[],
       allowedTools: string[],
-    ): { texts: string[]; changedData: boolean } => {
+      isCancelled: () => boolean,
+    ): Promise<{ texts: string[]; messages: AiChatMessage[]; changedData: boolean }> => {
       const actions = getModuleActions(moduleId);
       // 结果既落进对话，也收集起来还给调用方 ——
       // 只读工具跑完之后要**带着这些结果再问模型一轮**，它才能据此作答。
       // 只显示工具输出、不给模型下一次机会的话，用户看到的就是一堆原始数据、没有结论。
       const texts: string[] = [];
+      const messages: AiChatMessage[] = [];
       /** 是否真的改动了数据（勾选 / 删除提案）。只读工具不会把它置为 true。 */
       let changedData = false;
       const report = (text: string) => {
         texts.push(text);
         // 标成"本地工具结果"：发请求时会转成用户侧内容 ——
         // 否则它就是一条没有 reasoning_content 的 assistant，带 tools 的请求会被 400 拒掉。
-        pushAndPersist(moduleId, text, { localToolOutput: true });
+        messages.push(pushAndPersist(moduleId, text, { localToolOutput: true }));
       };
 
       for (const call of calls) {
+        // 清空对话/卸载后立刻停止；已经异步返回的文件读取结果也不能再写回历史。
+        if (isCancelled()) break;
         // ⚠️ 第二道闸只做在"声明"那一层是不够的：模型可以在正文里直接写出一段调用，
         // 后端的内联兜底会把它解析出来 —— 那条路径根本不经过工具声明。
         // 它落到 select_items 上就是**直接改勾选、没有任何确认环节**，所以执行前必须再挡一次。
@@ -444,6 +581,48 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
         const ids = Array.isArray(rawIds)
           ? rawIds.filter((id): id is string => typeof id === 'string')
           : [];
+
+        // 本机文件只读工具：不依赖任何模块，白名单已经保证只有用户打开开关后才会到这里。
+        // 失败不抛给外层（抛了整轮对话直接报错），而是当成一条工具结果交给模型，
+        // 让它如实告诉用户"路径不存在/没权限/是敏感文件/暂不支持提取"。
+        if (call.name === TOOL_LIST_DIRECTORY) {
+          const args = call.arguments as { path?: unknown; limit?: unknown };
+          const path = typeof args.path === 'string' ? args.path : '';
+          const limit = Number.isFinite(Number(args.limit)) ? Math.trunc(Number(args.limit)) : undefined;
+          try {
+            const listing = await aiListDirectory(path, limit);
+            if (isCancelled()) break;
+            report(formatDirectoryListing(listing, t));
+          } catch (error) {
+            if (isCancelled()) break;
+            report(formatFileToolError(error, t));
+          }
+          continue;
+        }
+
+        if (call.name === TOOL_READ_FILE) {
+          const args = call.arguments as {
+            path?: unknown;
+            start_line?: unknown;
+            max_lines?: unknown;
+          };
+          const path = typeof args.path === 'string' ? args.path : '';
+          const startLine = Number.isFinite(Number(args.start_line))
+            ? Math.trunc(Number(args.start_line))
+            : undefined;
+          const maxLines = Number.isFinite(Number(args.max_lines))
+            ? Math.trunc(Number(args.max_lines))
+            : undefined;
+          try {
+            const result = await aiReadFile(path, startLine, maxLines);
+            if (isCancelled()) break;
+            report(formatReadFileResult(result, t));
+          } catch (error) {
+            if (isCancelled()) break;
+            report(formatFileToolError(error, t));
+          }
+          continue;
+        }
 
         // 只读读取：**先把结果落进对话**，模型下一轮就能引用这些内容。
         // 这两个工具不改任何东西，所以不受"必须用户明确要求"的限制。
@@ -546,7 +725,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
         }
       }
 
-      return { texts, changedData };
+      return { texts, messages, changedData };
     },
     [pushAndPersist, t],
   );
@@ -561,301 +740,432 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
     ) => {
       if (sendingRef.current) return;
       sendingRef.current = true;
+      const generation = generationRef.current;
+      const isCurrent = () => generationRef.current === generation;
       // 记住这一轮"要不要查数据"：重试同一问时要沿用（见 handleRetry）
       lastSkipLookupRef.current = skipLookup;
 
-      // 抓一份"发送时"的模块与历史：用户可能在生成过程中切模块，
-      // 这一轮的结果必须落回发起时那个模块，而不是"当前"模块（否则又串台了）。
+      // 抓一份"发送时"的模块、配置与身份签名：用户可能在生成过程中切模块/改配置，
+      // 这一轮必须按发起时的快照完成，结果也只能落回发起时那个模块。
       const moduleId = activeModuleId ?? '';
-      // 整轮工具循环共用同一个会话 id：中途换值会把同一段对话拆成两个会话
       const sessionId = getSessionId(moduleId);
-      // 重试会显式传进截断后的历史：setState 还没生效，同步读闭包拿到的仍是**截断前**的旧值，
-      // 那样被"重试掉"的那条提问会跟着再发一次（界面已截断、请求没截断）。
-      const history = historyOverride ?? historyByModule[moduleId] ?? [];
+      const producer = activeProducer;
+      const allowFileRead = Boolean(aiConfig?.allowFileRead);
+      const streamId = `s${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       setIsSending(true);
       setErrorMessage('');
       setStreamingText('');
 
-      // 落盘与会话历史里**只记文字与占位符**：图片 base64 动辄几百 KB，
-      // 写进 jsonl 会让文件迅速膨胀，重新加载时也毫无用处。
-      const persistedText =
-        images.length > 0 ? `${text}\n[已附加 ${images.length} 张图片]`.trim() : text;
-      // 界面上保留缩略图（用的是刚压好的 data URL），所以这一条带上图片
-      pushMessage(moduleId, {
-        role: 'user',
-        content: persistedText,
-        images: images.map((image) => ({ mediaType: image.mediaType, dataBase64: image.base64 })),
-      });
-      // 落盘与界面的分工交给 persistUserTurn：界面留缩略图，磁盘只留文件名
-      void persistUserTurn(moduleId, persistedText, images);
-
-      // 每次请求一个独立的流标识：事件是全局广播的，靠它过滤掉别人的增量。
-      const streamId = `s${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      // 每次发送只构造一次基础上下文（system + 摘要 + 预算内历史 + 当前提问）：
-      // 后续工具轮只往 turnMessages 追加本轮结果，不再重算裁剪/摘要 ——
-      // 否则工具结果越加越多，会把当前这一问本身挤出窗口。
-      const builtTurn = buildTurnMessages(
-        history,
-        text,
-        images,
-        moduleId,
-        activeProfile?.id ?? '',
-        summaryStateByModuleRef.current[moduleId],
-        skipLookup,
-      );
-      summaryStateByModuleRef.current[moduleId] = builtTurn.summaryState;
-      // 摘要真正折叠了历史时才亮起标记；仅加了工具轮次但没超预算时保持熄灭
-      const compressed = builtTurn.summaryState.lines.length > 0;
-      setCompressedByModule((previous) =>
-        Boolean(previous[moduleId]) === compressed
-          ? previous
-          : { ...previous, [moduleId]: compressed },
-      );
-      const request = builtTurn.messages;
-      // 工具声明、请求、看门狗、收尾各自成函数（见文件末的"发送流程里的几个步骤"）
-      // ⚠️ 这里必须传**转换前**的历史：request 里的工具查询结果已被转成用户侧消息（见 toRequestMessage），
-      // 拿它判断"是不是在要求动手"，查出来的数据就会被当成用户说的话（详见 looksLikeActionRequest）。
-      const tools = buildAllowedTools(getModuleActions(moduleId), history, text, skipLookup);
-
       try {
-        // 一轮 = 一次请求。模型要求调只读工具时，把结果带上**再问一轮**，它才能据此作答。
-        // 少了这一轮，用户看到的就是一堆原始数据、没有结论（"查了但不说话"）。
-        let turnMessages = request;
-        // 上一轮工具结果的指纹：模型可能反复要**同一份数据**（实测：一直要同一份顶层列表），
-        // 第二轮起就能认出来，别把轮次烧在这种原地打转上。
-        let previousToolFingerprint = '';
+        // 首次历史/摘要还在读盘时先等它完成：否则发送会拿空历史构造请求，
+        // 随后加载返回又可能覆盖刚发出的新消息。同一个模块的等待共用 ensure 的 Promise。
+        await ensureModuleLoaded(moduleId);
+        if (!isCurrent()) return;
+        const history = historyOverride ?? historyByModuleRef.current[moduleId] ?? [];
+        const toolPolicy = buildToolPolicy({
+          actions: getModuleActions(moduleId),
+          // ⚠️ 必须传**转换前**的历史：请求里的工具查询结果已被转成用户侧消息
+          history,
+          userText: text,
+          skipLookup,
+          fileReadEnabled: allowFileRead,
+        });
+        const tools = toolPolicy.declared;
+        const maxToolRounds = Math.min(
+          MAX_TOOL_ROUNDS,
+          Math.max(
+            MIN_TOOL_ROUNDS,
+            Math.trunc(aiConfig?.maxToolRounds ?? FALLBACK_TOOL_ROUNDS) || FALLBACK_TOOL_ROUNDS,
+          ),
+        );
+        const forcedAnswerPrompt = t('tool.answerFromKnowledge');
+        const previousSummary = summaryStateByModuleRef.current[moduleId];
+        const builtTurn = buildTurnMessages(
+          history,
+          text,
+          images,
+          moduleId,
+          producer,
+          previousSummary,
+          skipLookup,
+          allowFileRead,
+          tools.length > 0,
+          forcedAnswerPrompt,
+        );
+        if (builtTurn.overBudget) {
+          if (activeModuleIdRef.current === moduleId) setErrorMessage(t('contextTooLong'));
+          return;
+        }
 
-        for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
-          const isLastRound = round === MAX_TOOL_ROUNDS - 1;
+        // 用户原文与图片先入内存/落盘。正文保留原文，不把"[已附加 N 张图片]"拼进去：
+        // 这样重试时可以原样重发文字，缩略图由 images 恢复。
+        const userMessage = stampMessage({
+          role: 'user' as const,
+          content: text,
+          images: images.map((image) => ({ mediaType: image.mediaType, dataBase64: image.base64 })),
+        });
+        pushMessage(moduleId, userMessage);
+        // 等用户消息落盘后再发模型请求：失败重试时磁盘顺序始终是「用户在前、助手在后」。
+        await persistUserTurn(moduleId, userMessage, images);
+        if (!isCurrent()) return;
 
-          // ⚠️ **只有第一轮声明工具。**
-          // DeepSeek 规定：请求带 `tools` 时，发起工具调用那一轮 assistant 的 `reasoning_content`
-          // 必须在后续所有请求里完整回传 —— 而我们没走标准 tool_calls 协议（工具结果是自己拼的
-          // 文本），**根本拿不出那一轮的思维链**，所以后续请求只要还带 `tools` 就必然 400。
-          // 那条规则只对"带 tools 的请求"生效，不带就完全不受它约束。
-          // 何况第二轮的任务本来就是"用刚查到的数据作答"，不该再调工具。
-          let roundTools = round === 0 ? tools : [];
-
-          // 最后一轮：不再给工具，并且**明确要求"就现在作答"** ——
-          // 数据没读到就用你自己的知识回答，不要空手而归（提示词里本来就允许，这里点明时机）。
-          if (isLastRound) {
-            turnMessages = [
-              ...turnMessages,
-              { role: 'user' as const, content: t('tool.answerFromKnowledge') },
-            ];
-          }
-
-          const onDelta = (delta: string) => {
-            // 用户已经切走了就别再往面板上贴字：这一轮的完整正文最后仍会落进
-            // 发起时那个模块的历史，切回去看得到。
-            if (activeModuleIdRef.current !== moduleId) return;
-            // 不直接 setState：攒进缓冲，等下一帧统一落盘（见 flushStreamingBuffer 处的说明）
-            streamBufferRef.current += delta;
-            if (streamFlushHandleRef.current === null) {
-              streamFlushHandleRef.current = requestAnimationFrame(flushStreamingBuffer);
-            }
-          };
-          // 每轮一个独立的流标识：上一轮的迟到增量不该被算进这一轮
-          const callModel = (attemptTools: string[]) =>
-            requestStreamReply({
-              streamId: `${streamId}-r${round}-${attemptTools.length}`,
-              messages: turnMessages,
-              tools: attemptTools,
-              sessionId,
-              timeoutMessage: t('streamTimeout'),
-              onDelta,
-            });
-
-          let reply: AiChatReply;
+        summaryStateByModuleRef.current[moduleId] = builtTurn.summaryState;
+        const compressed = builtTurn.summaryState.entries.length > 0;
+        setCompressedByModule((previous) =>
+          Boolean(previous[moduleId]) === compressed
+            ? previous
+            : { ...previous, [moduleId]: compressed },
+        );
+        // 之前有摘要、这次预算变宽后所有轮都重新进入 kept：必须把空状态写回去，
+        // 否则磁盘上的旧摘要会在下次重启时又冒出来，与 kept 历史重复。
+        if (compressed || Boolean(previousSummary?.entries.length)) {
+          // 摘要是派生缓存，写盘失败只让重启后回退为从已加载历史重建，不阻断本轮。
+          // 这里等待写盘完成，保证连续发送时后一次的摘要不会被前一次迟到的写入覆盖。
           try {
-            reply = await callModel(roundTools);
+            await saveAiSummary(moduleId, builtTurn.summaryState);
           } catch (error) {
-            // 兜底：万一还是撞上"必须回传 reasoning_content"的 400，就摘掉工具再试一次
-            //（不带 tools 的请求不受那条规则约束）。只重试一次，不套娃。
-            if (roundTools.length === 0 || !/reasoning_content/i.test(String(error))) throw error;
-            console.warn('服务端要求回传思维链，本轮改为不带工具重试:', error);
-            roundTools = [];
-            reply = await callModel(roundTools);
+            console.error('保存 AI 历史摘要失败:', error);
           }
+          if (!isCurrent()) return;
+        }
 
-          const calls = reply.toolCalls ?? [];
-          if (calls.length === 0) {
-            // 没有工具调用 = 这一轮就是答案。记下产出它的档案：
-            // 换服务商之后这份思维链就不能再回传了（见 toRequestMessage）。
-            pushAndPersist(moduleId, reply.content, {
-              reasoningContent: reply.reasoningContent,
-              producedByProfile: activeProfile?.id,
-              model: reply.model,
-            });
-            return;
-          }
+        // 后续工具轮维护的是**原始消息**（本地结果带 localToolOutput），每轮发送前
+        // 统一经过 normalizeOutboundMessages：本地结果转用户侧、连续角色合并、思维链过滤。
+        let turnMessages = builtTurn.rawTurn;
+        let remainingToolTokens = builtTurn.remainingToolTokens;
+        let previousToolFingerprint = '';
+        let stopToolUse = false;
+        let forcedAnswerRequested = false;
 
-          // 执行前按「本轮可执行白名单」再过滤一次：
-          // 只读工具任何时候都算，会改数据的工具必须在本轮声明里（见 executableTools）
-          const { texts, changedData } = runToolCalls(moduleId, calls, executableTools(roundTools));
+        try {
+          // 一轮 = 一次允许调用工具的模型请求；最后固定再给一轮强制作答。
+          for (let round = 0; round <= maxToolRounds; round += 1) {
+            if (!isCurrent()) return;
+            const isFinalAnswerRound = round === maxToolRounds || stopToolUse;
+            // ⚠️ 只有第一轮声明 tools：DeepSeek 思考模式要求带 tools 的请求回传所有历史
+            // assistant 的 reasoning_content，而当前工具结果不是标准 tool_calls 协议。
+            // 后续轮靠文本兜底表达读取意图，不再声明 tools；写工具也只在声明轮放行。
+            let roundTools = round === 0 && !stopToolUse ? tools : [];
 
-          // 会改数据的动作到此为止：勾选已经改了、删除提案在等用户确认，
-          // 再自动发一轮只会让模型对着"已勾选"再复述一遍，没有意义。
-          if (changedData) return;
-          // 已经到轮次上限：没有下一轮可喂了，有正文就用正文收尾
-          if (isLastRound) {
-            // 正文空 = 模型一直在查、到最后也没给结论。**必须说一句**，
-            // 否则用户对着几条原始数据发愣，不知道是坏了还是没查完。
-            if (reply.content.trim()) {
+            if (isFinalAnswerRound && !forcedAnswerRequested) {
+              turnMessages = [
+                ...turnMessages,
+                { role: 'user' as const, content: forcedAnswerPrompt },
+              ];
+              forcedAnswerRequested = true;
+            }
+
+            const onDelta = (delta: string) => {
+              if (!isCurrent() || activeModuleIdRef.current !== moduleId) return;
+              streamBufferRef.current += delta;
+              if (streamFlushHandleRef.current === null) {
+                streamFlushHandleRef.current = requestAnimationFrame(flushStreamingBuffer);
+              }
+            };
+            const callModel = (attemptTools: string[]) => {
+              // 每一轮都从同一套归一化函数生成请求消息；工具结果在原始侧追加后再转换，
+              // 避免手写 assistant 消息绕过本地结果/思维链规则。
+              const outbound = [
+                builtTurn.systemMessage,
+                ...normalizeOutboundMessages(turnMessages, producer),
+              ];
+              return requestStreamReply({
+                streamId: `${streamId}-r${round}-${attemptTools.length}`,
+                messages: outbound,
+                tools: attemptTools,
+                sessionId,
+                timeoutMessage: t('streamTimeout'),
+                onDelta,
+              });
+            };
+
+            let reply: AiChatReply;
+            try {
+              reply = await callModel(roundTools);
+            } catch (error) {
+              if (!isCurrent()) return;
+              // 兜底：万一仍撞上必须回传 reasoning_content 的 400，摘掉工具重试一次。
+              if (roundTools.length === 0 || !/reasoning_content/i.test(String(error))) throw error;
+              console.warn('服务端要求回传思维链，本轮改为不带工具重试:', error);
+              roundTools = [];
+              reply = await callModel(roundTools);
+            }
+            if (!isCurrent()) return;
+
+            const calls = reply.toolCalls ?? [];
+            if (calls.length === 0) {
+              // 没有工具调用 = 这一轮就是答案；签名为当前模型快照。
               pushAndPersist(moduleId, reply.content, {
                 reasoningContent: reply.reasoningContent,
-                producedByProfile: activeProfile?.id,
+                producedBy: producer ?? undefined,
                 model: reply.model,
               });
-            } else {
-              pushAndPersist(moduleId, t('tool.noConclusion'));
+              return;
             }
-            return;
-          }
-          // 没进展了（工具什么也没给 / 同一份结果连着来两次）：
-          // **不要再喂数据，也不要就此作废** —— 明确让它用自己已有的知识作答。
-          // 提示词里本来就允许这么做，这里只是把"该收了"这个时机说给它听。
-          const fingerprint = texts.join('\n');
-          const madeNoProgress =
-            texts.length === 0 || (fingerprint.length > 0 && fingerprint === previousToolFingerprint);
-          if (madeNoProgress) {
-            turnMessages = [
-              ...turnMessages,
-              { role: 'user' as const, content: t('tool.answerFromKnowledge') },
-            ];
-            continue;
-          }
-          previousToolFingerprint = fingerprint;
 
-          // 只读工具的结果作为 assistant 消息带进上下文 —— 这正是原来"下一轮"缺的那一步。
-          // ⚠️ 必须**合成一条**，不是一条一个：Anthropic 要求 user/assistant 交替出现，
-          // 连着两条 assistant 会被它直接拒掉整个请求。
-          // 超长只截断发给模型的这一份（capToolOutput），完整结果已经落进对话历史与界面。
-          turnMessages = [
-            ...turnMessages,
-            { role: 'assistant' as const, content: capToolOutput(texts.join('\n\n')) },
-          ];
-          // 下一轮的正文从零开始显示：工具输出已经落在对话里了，不必和它拼在一起
-          discardStreamingBuffer();
-          setStreamingText('');
+            // 已经是强制作答轮/预算耗尽/原地打转：不再执行新工具，有正文就收尾，
+            // 否则明确给一句“没得出结论”，不能让用户对着空回复发愣。
+            if (isFinalAnswerRound) {
+              if (reply.content.trim()) {
+                pushAndPersist(moduleId, reply.content, {
+                  reasoningContent: reply.reasoningContent,
+                  producedBy: producer ?? undefined,
+                  model: reply.model,
+                });
+              } else {
+                pushAndPersist(moduleId, t('tool.noConclusion'), { localToolOutput: true });
+              }
+              return;
+            }
+
+            // 执行前按「本轮可执行白名单」再过滤一次：
+            // 只读工具（含已开启的文件工具）任何时候都算；会改数据的工具只随声明轮放行。
+            const { texts, messages: resultMessages, changedData } = await runToolCalls(
+              moduleId,
+              calls,
+              toolsForRound(toolPolicy, roundTools),
+              () => !isCurrent(),
+            );
+            if (!isCurrent()) return;
+
+            // 会改数据的动作到此为止：勾选已经改了、删除提案在等用户确认。
+            if (changedData) return;
+
+            const fingerprint = texts.join('\n');
+            const madeNoProgress =
+              texts.length === 0 || (fingerprint.length > 0 && fingerprint === previousToolFingerprint);
+            if (madeNoProgress) {
+              // 不把无进展/重复结果再喂给模型，下一轮明确要求用已有知识作答。
+              stopToolUse = true;
+              continue;
+            }
+            previousToolFingerprint = fingerprint;
+
+            // 只截断“发给模型的副本”；完整结果已经落进对话与磁盘。
+            // 截断按整次对话累计的工具预算计算，不能每轮都重新放行 8000。
+            const fitted = fitToolMessagesForTurn(resultMessages, remainingToolTokens);
+            if (fitted.messages.length === 0) {
+              stopToolUse = true;
+              continue;
+            }
+            turnMessages = [...turnMessages, ...fitted.messages];
+            remainingToolTokens = Math.max(0, remainingToolTokens - fitted.usedTokens);
+            if (remainingToolTokens < MIN_TOOL_CONTINUE_TOKENS) stopToolUse = true;
+
+            // 下一轮的正文从零开始显示：工具输出已经落在对话里，不必和它拼在一起。
+            discardStreamingBuffer();
+            setStreamingText('');
+          }
+        } catch (error) {
+          // 失败时保留用户输入在历史里，方便直接重试；错误单独展示，不混进对话正文。
+          if (isCurrent() && activeModuleIdRef.current === moduleId) {
+            setErrorMessage(String(error));
+          } else {
+            console.error('AI 请求失败（用户已切走模块）:', error);
+          }
         }
       } catch (error) {
-        // 失败时保留用户输入在历史里，方便直接重试；错误单独展示，不混进对话正文。
-        // 用户已经切走时不要再把错误冒到别的模块上（这一轮的记录仍留在发起时那个模块里）。
-        if (activeModuleIdRef.current === moduleId) {
+        // ensureModuleLoaded 自己已兜底日志；这里接住构建/写盘等意外，避免永远停在发送态。
+        if (isCurrent() && activeModuleIdRef.current === moduleId) {
           setErrorMessage(String(error));
         } else {
-          console.error('AI 请求失败（用户已切走模块）:', error);
+          console.error('AI 发送流程失败:', error);
         }
       } finally {
-        // 监听与看门狗的清理在 requestStreamReply 里就做完了，这里只收这一轮的状态
-        discardStreamingBuffer();
-        setStreamingText('');
-        sendingRef.current = false;
-        setIsSending(false);
+        // 监听与看门狗的清理在 requestStreamReply 里完成；只有当前代次才能回收发送态，
+        // 否则清空后新发起的请求会被旧请求的 finally 错误解锁。
+        if (isCurrent()) {
+          discardStreamingBuffer();
+          setStreamingText('');
+          sendingRef.current = false;
+          setIsSending(false);
+        }
       }
     },
-    [activeModuleId, activeProfile, historyByModule, pushMessage, pushAndPersist, runToolCalls, getSessionId, t],
+    [
+      activeModuleId,
+      activeProducer,
+      aiConfig,
+      discardStreamingBuffer,
+      ensureModuleLoaded,
+      flushStreamingBuffer,
+      getSessionId,
+      pushAndPersist,
+      pushMessage,
+      runToolCalls,
+      t,
+    ],
   );
 
   /**
-   * 重试某条用户消息：把历史截断到它之前，再重发一次。
-   * 网络/接口出错、或者对回答不满意时用。
-   *
-   * 磁盘上的会话文件是追加写的，不回改 —— 重试内容会再追加一份，
-   * 旧的那次留在文件里但界面上已经不再显示（避免为了"重试"去动文件写入逻辑）。
+   * 重试某条用户消息：磁盘与内存都截断到它之前，再用原文字和原图片重发一次。
+   * 只截内存会让旧回答在下次重启后复活，所以必须先成功后端截断。
    */
   const handleRetry = useCallback(
-    (index: number) => {
+    async (index: number) => {
+      if (sendingRef.current || isLoadingEarlier || loadingEarlierRef.current) return;
       const moduleId = activeModuleId ?? '';
-      const history = historyByModule[moduleId] ?? [];
+      const history = historyByModuleRef.current[moduleId] ?? [];
       const target = history[index];
       if (!target || target.role !== 'user') return;
-      const truncated = history.slice(0, index);
-      setHistoryByModule((previous) => ({ ...previous, [moduleId]: truncated }));
-      // 摘要可能折叠过被截掉的轮次：一起清掉，下一次发送按截断后的历史重算
-      resetModuleSummary(moduleId);
-      // 显式把截断后的数组传进去：否则 handleSend 读到的仍是旧的整段历史，
-      // 被重试的那条提问会连着它后面的旧回复一起再发一次（界面已截断、请求没截断）。
-      // 重试**最后一条**时沿用"不用查数据"的规则（见 lastSkipLookupRef）。
+      const targetId = target.id;
+      if (!targetId) {
+        setErrorMessage('这条历史消息缺少标识，无法安全重试，请清空对话后重新提问');
+        return;
+      }
       const skipLookup = index === history.length - 1 && lastSkipLookupRef.current;
-      void handleSend(target.content, [], truncated, skipLookup);
+      const truncated = history.slice(0, index);
+      sendingRef.current = true;
+      setIsSending(true);
+      setErrorMessage('');
+      try {
+        await truncateAiSessionFrom(moduleId, targetId, target.at);
+        updateModuleHistory(moduleId, () => truncated);
+        // 摘要是从旧历史派生的缓存，重试截断后必须一起清掉；后端截断命令已删除摘要文件。
+        resetModuleSummary(moduleId);
+        setPendingDelete(null);
+        setDeleteResult(null);
+        const retryImages: AttachedImage[] = (target.images ?? []).map((image) => ({
+          mediaType: image.mediaType,
+          base64: image.dataBase64,
+          previewUrl: `data:${image.mediaType};base64,${image.dataBase64}`,
+        }));
+        const retryText = stripLegacyImagePlaceholder(target.content, target.images?.length ?? 0);
+        // handleSend 自己会置发送态；先放掉这里的临时占用，避免被防并发逻辑挡住。
+        sendingRef.current = false;
+        setIsSending(false);
+        void handleSend(retryText, retryImages, truncated, skipLookup);
+      } catch (error) {
+        sendingRef.current = false;
+        setIsSending(false);
+        setErrorMessage(String(error));
+      }
     },
-    [activeModuleId, historyByModule, handleSend, resetModuleSummary],
+    [activeModuleId, handleSend, isLoadingEarlier, resetModuleSummary, updateModuleHistory],
   );
 
   /** 重试最近一次提问：从后往前找最后一条用户消息，走与单条重试同一条路径。 */
   const handleRetryLast = useCallback(() => {
     const moduleId = activeModuleId ?? '';
-    const history = historyByModule[moduleId] ?? [];
+    const history = historyByModuleRef.current[moduleId] ?? [];
     for (let index = history.length - 1; index >= 0; index -= 1) {
       if (history[index].role === 'user') {
-        handleRetry(index);
+        void handleRetry(index);
         return;
       }
     }
-  }, [activeModuleId, historyByModule, handleRetry]);
+  }, [activeModuleId, handleRetry]);
 
   /**
-   * 加载更早的消息。
-   *
-   * 只影响**界面**和滚动摘要的输入 —— 真正进上下文的仍是预算内最近的若干整轮
-   * （+ 封顶后的摘要），所以加载多少都不会挤爆上下文。到 `MAX_LOADED_HISTORY` 就停，按钮随之消失。
+   * 加载更早的消息：只使用后端游标，不按日期跳页。
+   * 每次把“当前页开头的 assistant”补到它所属轮的用户消息，避免把一轮摘要拆成半截。
    */
   const handleLoadEarlier = useCallback(async () => {
     const moduleId = activeModuleId ?? '';
-    if (!moduleId || isLoadingEarlier) return;
-    const current = historyByModule[moduleId] ?? [];
-    if (current.length >= MAX_LOADED_HISTORY) {
+    const cursor = earlierCursorByModuleRef.current[moduleId];
+    if (!moduleId || isLoadingEarlier || loadingEarlierRef.current || sendingRef.current || !cursor) return;
+    const generation = generationRef.current;
+    const currentLength = (historyByModuleRef.current[moduleId] ?? []).length;
+    if (currentLength >= MAX_LOADED_HISTORY) {
       setHasEarlierByModule((previous) => ({ ...previous, [moduleId]: false }));
       return;
     }
 
+    loadingEarlierRef.current = true;
     setIsLoadingEarlier(true);
     try {
-      // 边界取"当前最早那条"所在日期的**前一天**：同一天里更早的不会重复读一遍
-      const oldestAt = current.find((message) => typeof message.at === 'number')?.at;
-      const boundary = oldestAt ? localDateKey(new Date(oldestAt)) : localDateKey();
-      const page = await loadAiSessionRange(moduleId, shiftDateKey(boundary, -1), HISTORY_PAGE_SIZE);
-      const restored = await restoreMessages(page.messages);
-      setHistoryByModule((previous) => {
-        const merged = [...restored, ...(previous[moduleId] ?? [])];
-        // 超出内存上限就丢掉最早的（剩下的会随滚动摘要进 prompt）
-        return { ...previous, [moduleId]: merged.slice(-MAX_LOADED_HISTORY) };
+      let page = await loadAiSessionPage(moduleId, cursor, HISTORY_PAGE_SIZE);
+      if (generationRef.current !== generation) return;
+      let pageMessages = page.messages;
+      let nextCursor = page.nextCursor;
+      let hasMore = page.hasMore;
+      while (
+        pageMessages[0]?.role === 'assistant' &&
+        hasMore &&
+        nextCursor &&
+        currentLength + pageMessages.length < MAX_LOADED_HISTORY
+      ) {
+        const older = await loadAiSessionPage(moduleId, nextCursor, HISTORY_PAGE_SIZE);
+        if (generationRef.current !== generation) return;
+        pageMessages = [...older.messages, ...pageMessages];
+        nextCursor = older.nextCursor;
+        hasMore = older.hasMore;
+        if (older.messages.length === 0) break;
+      }
+      const restored = await restoreMessages(pageMessages);
+      if (generationRef.current !== generation) return;
+      updateModuleHistory(moduleId, (current) => {
+        const existingIds = new Set(current.map((message) => message.id).filter(Boolean));
+        const olderOnly = restored.filter((message) => !message.id || !existingIds.has(message.id));
+        // 超出内存上限就丢掉最早的（剩下的会随滚动摘要进 prompt）。
+        return [...olderOnly, ...current].slice(-MAX_LOADED_HISTORY);
       });
-      setHasEarlierByModule((previous) => ({ ...previous, [moduleId]: page.hasMore }));
+      const mergedLength = (historyByModuleRef.current[moduleId] ?? []).length;
+      const canLoadMore = hasMore && Boolean(nextCursor) && mergedLength < MAX_LOADED_HISTORY;
+      earlierCursorByModuleRef.current[moduleId] = canLoadMore ? nextCursor : null;
+      setHasEarlierByModule((previous) => ({ ...previous, [moduleId]: canLoadMore }));
     } catch (error) {
+      if (generationRef.current !== generation) return;
+      // 游标失效（如历史被重写）时停止继续翻页，避免拿错位数据拼进上下文。
       console.error('加载更早的对话失败:', error);
+      earlierCursorByModuleRef.current[moduleId] = null;
+      setHasEarlierByModule((previous) => ({ ...previous, [moduleId]: false }));
     } finally {
+      loadingEarlierRef.current = false;
       setIsLoadingEarlier(false);
     }
-  }, [activeModuleId, historyByModule, isLoadingEarlier]);
+  }, [activeModuleId, isLoadingEarlier, updateModuleHistory]);
 
-  /** 点「清空」只负责弹确认 —— 清空是**所有日期**，不能点一下就执行。 */
+  /** 点「清空」只负责弹确认；生成过程中不开放清空，避免和历史回写交叉。 */
   const handleClearRequest = useCallback(() => {
+    if (sendingRef.current || isDeleting || isLoadingEarlier || loadingEarlierRef.current) return;
     setShowClearConfirm(true);
-  }, []);
+  }, [isDeleting, isLoadingEarlier]);
 
   /**
    * 确认后真正清空：**内存与磁盘一起清，而且是该模块的所有日期**。
-   *
-   * 只删当天那个文件是不够的（历史现在跨天加载）——
-   * 否则会出现"清空了、重开面板昨天的又回来了"。
+   * 同时递增代次，作废任何仍在校验/等待中的旧请求回写。
    */
-  const handleClearConfirmed = useCallback(() => {
+  const handleClearConfirmed = useCallback(async () => {
     const moduleId = activeModuleId ?? '';
+    if (sendingRef.current || isLoadingEarlier || loadingEarlierRef.current) return;
     setShowClearConfirm(false);
+    // 等后端把整个模块目录删完再放开输入：否则清空命令与紧接着的新消息追加会竞争，
+    // 可能把刚发的新对话也一起删掉，或旧文件晚于清空重新出现。
+    sendingRef.current = true;
+    setIsSending(true);
+    generationRef.current += 1;
+    // 作废可能还在读盘/逐张回读附件的旧加载；下次发送会为这个模块重新建加载任务。
+    loadedModulesRef.current.delete(moduleId);
+    loadingModulesRef.current.delete(moduleId);
+    discardStreamingBuffer();
+    setStreamingText('');
     // 清空对话 = 开一段新会话：会话 id 必须换，否则新对话还粘着上一段的路由/缓存
     delete sessionIdByModuleRef.current[moduleId];
     // 摘要状态引用的是旧历史，不清就会把已清空的内容继续带进下一次请求
     resetModuleSummary(moduleId);
-    setHistoryByModule((previous) => ({ ...previous, [moduleId]: [] }));
+    earlierCursorByModuleRef.current[moduleId] = null;
+    updateModuleHistory(moduleId, () => []);
+    setPendingDelete(null);
+    setDeleteResult(null);
     setHasEarlierByModule((previous) => ({ ...previous, [moduleId]: false }));
     setErrorMessage('');
-    void clearAiModuleSession(moduleId).catch((error) =>
-      console.error('清空 AI 会话历史失败:', error),
-    );
-  }, [activeModuleId, resetModuleSummary]);
+    try {
+      await clearAiModuleSession(moduleId);
+    } catch (error) {
+      console.error('清空 AI 会话历史失败:', error);
+      if (activeModuleIdRef.current === moduleId) setErrorMessage(String(error));
+    } finally {
+      sendingRef.current = false;
+      setIsSending(false);
+    }
+  }, [
+    activeModuleId,
+    discardStreamingBuffer,
+    isLoadingEarlier,
+    resetModuleSummary,
+    updateModuleHistory,
+  ]);
 
   const handleToggle = useCallback(() => {
     setIsOpen((previous) => !previous);
@@ -1019,50 +1329,123 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
 
 /**
  * 组装发给模型的这一轮基础消息：
- *   system 提示 + 滚动摘要（如有）+ 预算内最近若干整轮 + 本次提问。
+ *   system 提示 + 滚动摘要数据块（如有）+ 预算内最近若干整轮 + 本次提问。
  *
- * - 历史窗口与摘要折叠交给 `aiHistory.ts` 的纯函数，这里只负责取「最新数据摘要」和拼当前提问；
- * - 数据摘要现取 —— 用户可能刚扫完或刚勾选，缓存一秒都会答错；
- * - 当前提问（含图片）只在本次请求里，不占历史预算；
- * - 被裁掉的历史由摘要状态表达，返回给调用方保存，下一次发送接着增量折叠。
+ * 预算口径是「整次请求」而不是只裁旧历史：system、模块摘要、滚动摘要、工具声明预留、
+ * 当前提问和保留历史全部计入 24K 输入预算；若仍超，再缩历史并重新折叠摘要。
+ * 返回的 `rawTurn` 保留原始消息角色与 localToolOutput 标记，后续工具轮必须继续走
+ * `normalizeOutboundMessages`，不能手拼请求消息。
  */
-function buildTurnMessages(
+export function buildTurnMessages(
   history: AiChatMessage[],
   text: string,
   images: AttachedImage[],
   moduleId: string,
-  activeProfileId: string,
+  activeProducer: AiChatProducer | null,
   previousSummary: HistorySummaryState | undefined,
   skipLookup = false,
-): { messages: AiChatMessage[]; summaryState: HistorySummaryState } {
-  const window = buildHistoryWindow(history, previousSummary, {
+  fileReadEnabled = false,
+  toolsDeclared = false,
+  forcedAnswerPrompt = '',
+): {
+  messages: AiChatMessage[];
+  rawTurn: AiChatMessage[];
+  systemMessage: AiChatMessage;
+  summaryState: HistorySummaryState;
+  remainingToolTokens: number;
+  overBudget: boolean;
+} {
+  const dataSummary = getModuleDataSummary(moduleId);
+  const systemText = buildSystemPrompt(
+    moduleId,
+    dataSummary,
+    skipLookup,
+    fileReadEnabled,
+  );
+  const systemMessage: AiChatMessage = { role: 'system', content: systemText };
+  const currentUser: AiChatMessage = {
+    role: 'user',
+    content: text,
+    images:
+      images.length > 0
+        ? images.map((image) => ({ mediaType: image.mediaType, dataBase64: image.base64 }))
+        : undefined,
+  };
+  const toolReserve = toolsDeclared ? TOOL_SCHEMA_TOKEN_RESERVE : 0;
+  const summaryReserve = SUMMARY_MAX_CHARS + 512;
+  // 强制作答提示可能只在最后一轮/预算耗尽时才追加，但必须从一开始就从工具预算里扣掉，
+  // 否则工具副本刚好用满总预算时，这条提示会把最后一轮推过 24K。额外留 8 token 给消息间换行。
+  const forcedAnswerReserve = forcedAnswerPrompt
+    ? estimateRequestMessageTokens({ role: 'user', content: forcedAnswerPrompt }, activeProducer) + 8
+    : 0;
+  const fixedTokens =
+    estimateTokens(systemText) + estimateRequestMessageTokens(currentUser, activeProducer);
+  let historyBudget = Math.min(
+    HISTORY_TOKEN_BUDGET,
+    Math.max(
+      0,
+      REQUEST_INPUT_TOKEN_BUDGET - toolReserve - summaryReserve - fixedTokens - forcedAnswerReserve,
+    ),
+  );
+  let window = buildHistoryWindow(history, previousSummary, {
+    budgetTokens: historyBudget,
     // 本次提问带图时，历史里只保留文字（旧图全部剥掉），避免重发两张 base64 图
     hasCurrentImages: images.length > 0,
+    estimateMessage: (message) => estimateRequestMessageTokens(message, activeProducer),
   });
-  const summaryText = formatHistorySummary(window.summaryState);
-  const messages = buildRequestMessages(
-    [
-      ...window.kept,
-      {
-        role: 'user',
-        content: text,
-        images:
-          images.length > 0
-            ? images.map((image) => ({ mediaType: image.mediaType, dataBase64: image.base64 }))
-            : undefined,
-      },
-    ],
-    moduleId,
-    getModuleDataSummary(moduleId),
-    activeProfileId,
-    skipLookup,
-    summaryText,
-  );
-  return { messages, summaryState: window.summaryState };
-}
+  let summaryText = formatHistorySummary(window.summaryState);
+  let rawTurn: AiChatMessage[] = [
+    ...(summaryText ? [{ role: 'user' as const, content: summaryText }] : []),
+    ...window.kept,
+    currentUser,
+  ];
+  let messages: AiChatMessage[] = [systemMessage, ...normalizeOutboundMessages(rawTurn, activeProducer)];
+  let totalTokens = estimateOutboundMessages(messages) + toolReserve;
 
-/** 只读工具名。它们不改任何东西，所以**任何时候都允许执行**（见 executableTools）。 */
-const READ_ONLY_TOOLS = ['read_items', 'read_item_detail'];
+  // 预算口径可能因摘要变大而为负；逐步缩历史重算，最多几轮即可收敛（摘要还有硬上限）。
+  for (
+    let attempt = 0;
+    attempt < 8 &&
+    totalTokens + forcedAnswerReserve > REQUEST_INPUT_TOKEN_BUDGET &&
+    historyBudget > 0;
+    attempt += 1
+  ) {
+    historyBudget = Math.max(
+      0,
+      historyBudget - (totalTokens + forcedAnswerReserve - REQUEST_INPUT_TOKEN_BUDGET) - 64,
+    );
+    window = buildHistoryWindow(history, previousSummary, {
+      budgetTokens: historyBudget,
+      hasCurrentImages: images.length > 0,
+      estimateMessage: (message) => estimateRequestMessageTokens(message, activeProducer),
+    });
+    summaryText = formatHistorySummary(window.summaryState);
+    rawTurn = [
+      ...(summaryText ? [{ role: 'user' as const, content: summaryText }] : []),
+      ...window.kept,
+      currentUser,
+    ];
+    messages = [systemMessage, ...normalizeOutboundMessages(rawTurn, activeProducer)];
+    totalTokens = estimateOutboundMessages(messages) + toolReserve;
+  }
+  const overBudget = totalTokens + forcedAnswerReserve > REQUEST_INPUT_TOKEN_BUDGET;
+  return {
+    messages,
+    rawTurn,
+    systemMessage,
+    summaryState: window.summaryState,
+    remainingToolTokens: overBudget
+      ? 0
+      : Math.max(
+          0,
+          Math.min(
+            MAX_TURN_TOOL_OUTPUT_TOKENS,
+            REQUEST_INPUT_TOKEN_BUDGET - totalTokens - forcedAnswerReserve,
+          ),
+        ),
+    overBudget,
+  };
+}
 
 /** 这个模块当前有没有扫描数据（摘要为空 = 还没有）。用于把"空结果"的原因说清。 */
 function moduleHasData(moduleId: string): boolean {
@@ -1082,62 +1465,24 @@ function emptyReadMessageKey(moduleId: string): 'tool.readEmpty' | 'tool.moduleN
 }
 
 /**
- * 本轮的「可执行白名单」。
- *
- * - **只读工具任何时候都算**：后续轮次没有声明工具，但模型仍可能用自己的标记（DSML）
- *   要求读取 —— 实测就是这样。不认它，这一轮就变成"什么都没发生"的静默空转。
- * - **会改数据的工具必须在本轮声明里**，否则一律不执行 —— 这条底线不动。
- */
-function executableTools(declared: string[]): string[] {
-  return [...new Set([...declared, ...READ_ONLY_TOOLS])];
-}
-
-/**
- * 本轮允许声明给模型的工具。
- *
- * 只读工具：模块登记了就给 —— 它们不改任何东西，用户问「这里有什么」正该直接读。
- * 会改数据的工具：**只在这次看起来是在要求动手时**才给。这是请求层的硬约束，
- * 比在提示词里反复叮嘱可靠得多：提示词只能"劝"，不给工具是"不能"。
- *
- * `history` 必须是**转换前**的历史（见 `looksLikeActionRequest` 的说明）。
- */
-function buildAllowedTools(
-  actions: ModuleActions | null,
-  history: AiChatMessage[],
-  userText: string,
-  skipLookup = false,
-): string[] {
-  // 用户是**展开某一层之后**点的那一行（数据就在问句里、且不在模块的读取能力内）：
-  // 一个工具都不声明 —— 否则模型会先去查、碰壁，再冒出一句"没有读到内容"才作答。
-  if (skipLookup) return [];
-
-  const tools: string[] = [];
-  if (actions?.readItems) tools.push('read_items');
-  if (actions?.readItemDetail) tools.push('read_item_detail');
-  if (looksLikeActionRequest(history, userText)) {
-    if (actions?.selectItems) tools.push('select_items');
-    if (actions?.deleteItems) tools.push('propose_delete');
-  }
-  return tools;
-}
-
-/**
  * 把这一轮的用户消息写进磁盘：图片先落成文件，会话记录里只留文件名。
  * 失败只记控制台 —— 会话记录是附属能力，不能因为写盘失败就把这一轮对话拦下来。
  */
 async function persistUserTurn(
   moduleId: string,
-  content: string,
+  userMessage: AiChatMessage,
   images: AttachedImage[],
-): Promise<void> {  try {
+): Promise<void> {
+  try {
     const names = await Promise.all(
       images.map((image) => saveAiAttachment(image.base64, image.mediaType)),
     );
     await appendAiSessionMessage(moduleId, localDateKey(), {
+      id: userMessage.id,
       role: 'user',
-      content,
+      content: userMessage.content,
       images: names,
-      at: Date.now(),
+      at: userMessage.at ?? Date.now(),
     });
   } catch (error) {
     console.error('写入 AI 会话历史失败:', error);
@@ -1147,8 +1492,7 @@ async function persistUserTurn(
 /**
  * 发一次流式请求并把增量交给 `onDelta`，最后返回模型回复。
  *
- * `messages` 在调用前已经构造好（含当前轮与滚动摘要），这里**不再裁剪** ——
- * 裁剪与摘要在 `handleSend` 里每次发送只做一次，工具循环只追加不走重算。
+ * `messages` 在调用前已经归一化并放入预算；看门狗与事件监听仍在这里统一收口。
  *
  * 这里集中了三件容易写错的事，所以单独成函数：
  *   1. **先挂监听再发请求** —— 否则首批增量可能赶在监听挂上之前就到了；
@@ -1222,19 +1566,20 @@ async function requestStreamReply(options: {
  * 把磁盘上的会话记录还原成界面用的消息（打开面板、以及「加载更早」都走它）。
  *
  * 附件要读回成 data URL：这样重开面板也能看到当时发的图。
- * 思维链、「本地工具结果」标记、「是哪份档案产出的」三个字段也必须一起恢复 ——
+ * 稳定 id、思维链、本地结果标记、模型身份签名四个字段也必须一起恢复 ——
  * 前者不回传会被服务端 400，第二个决定这条算 assistant 还是用户侧内容，
- * 第三个决定换服务商之后它还要不要带出去。
+ * 第三个决定换服务商/模型之后它还要不要带出去。
  * `at` 只给界面用（插日期分隔线），请求构造不会带它。
  */
 async function restoreMessages(stored: AiSessionMessage[]): Promise<AiChatMessage[]> {
   return Promise.all(
     stored.map(async (item) => {
       const carried = {
+        id: item.id,
         at: item.at,
         reasoningContent: item.reasoningContent,
         localToolOutput: item.localToolOutput,
-        producedByProfile: item.producedByProfile,
+        producedBy: item.producedBy,
       };
       const names = item.images ?? [];
       if (names.length === 0) {
@@ -1243,7 +1588,7 @@ async function restoreMessages(stored: AiSessionMessage[]): Promise<AiChatMessag
       const dataUrls = await Promise.all(names.map((name) => readAiAttachment(name)));
       return {
         role: item.role,
-        content: item.content,
+        content: stripLegacyImagePlaceholder(item.content, names.length),
         images: dataUrls
           .filter((url) => url.length > 0)
           .map((url) => ({ mediaType: 'image/jpeg', dataBase64: url.split(',')[1] ?? '' })),
@@ -1251,4 +1596,34 @@ async function restoreMessages(stored: AiSessionMessage[]): Promise<AiChatMessag
       };
     }),
   );
+}
+
+/** 给新消息补稳定 id 与时间戳；已有值保持不动，供内存与落盘共用同一条记录。 */
+function stampMessage(message: AiChatMessage): AiChatMessage & { id: string; at: number } {
+  return {
+    ...message,
+    id: message.id ?? crypto.randomUUID(),
+    at: message.at ?? Date.now(),
+  };
+}
+
+/**
+ * 合并异步恢复的历史与内存里已有的消息：恢复的排前，重复 id 只保留已有项。
+ * 这样用户在首次读盘期间发出的新消息不会被 `setState(restored)` 覆盖。
+ */
+function mergeRestoredMessages(
+  restored: AiChatMessage[],
+  current: AiChatMessage[],
+): AiChatMessage[] {
+  if (current.length === 0) return restored;
+  const existingIds = new Set(current.map((message) => message.id).filter(Boolean));
+  const olderOnly = restored.filter((message) => !message.id || !existingIds.has(message.id));
+  return [...olderOnly, ...current];
+}
+
+/** 旧版本把图片占位符拼进了正文；重试或重新显示时只在确实有图的情况下去掉该后缀。 */
+function stripLegacyImagePlaceholder(content: string, imageCount: number): string {
+  if (imageCount <= 0) return content;
+  const stripped = content.replace(/\n?\[已附加 \d+ 张图片\]\s*$/, '');
+  return stripped.trim() ? stripped : '';
 }

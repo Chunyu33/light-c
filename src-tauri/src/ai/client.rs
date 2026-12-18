@@ -10,8 +10,9 @@ use super::config::read_config;
 use super::presets::{find_preset, AiProtocol};
 use super::stream::StreamDecoder;
 use super::tools::{
-    anthropic_tools, extract_inline_tool_calls, openai_tools, parse_tool_calls, AiToolCall,
-    TOOL_READ_ITEM_DETAIL, TOOL_READ_ITEMS,
+    anthropic_tools, extract_inline_tool_calls, has_inline_tool_markup, openai_tools,
+    parse_tool_calls, AiToolCall, TOOL_LIST_DIRECTORY, TOOL_READ_FILE, TOOL_READ_ITEM_DETAIL,
+    TOOL_READ_ITEMS,
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -651,13 +652,16 @@ async fn send_with_reasoning_fallback(
 /// 一刀切挡住的话，那条回复就变成"正文空 + 无工具" → 前端报
 /// 「服务端没有返回任何内容」（实测踩过）。
 /// ⚠️ **会改数据的工具仍然必须在本轮声明里**，这条底线不动。
-const READ_ONLY_TOOL_NAMES: [&str; 2] = [TOOL_READ_ITEMS, TOOL_READ_ITEM_DETAIL];
-
-/// 正文是否带内联工具标记：决定兜底清理结果要不要覆盖原文。
-/// 普通回答不碰：extract_inline_tool_calls 会顺手折叠空行与去首尾空白，不该改正常 Markdown。
-fn has_inline_markup(content: &str) -> bool {
-    content.contains("DSML") || content.contains("<invoke") || content.contains("<tool_call")
-}
+/// ⚠️ 文件工具也列在这里，但**是否真的允许读受用户开关控制**：
+/// 开关与执行白名单在前端 `aiToolPolicy.ts`，后端命令还会再查一次 `allow_file_read`；
+/// 这里放行只是避免后续轮次的 DSML 读取意图被后端提前剔除。命令拒绝时前端会收到
+/// `disabled` 并作为工具结果告诉模型，不会读到任何内容。
+const READ_ONLY_TOOL_NAMES: [&str; 4] = [
+    TOOL_READ_ITEMS,
+    TOOL_READ_ITEM_DETAIL,
+    TOOL_LIST_DIRECTORY,
+    TOOL_READ_FILE,
+];
 
 /// 收尾：正文兜底解析 + 只保留本次声明过的工具（只读工具恒放行）。
 fn finalize_reply(
@@ -672,7 +676,7 @@ fn finalize_reply(
         if !inline_calls.is_empty() {
             tool_calls = inline_calls;
             content = cleaned;
-        } else if has_inline_markup(&content) {
+        } else if has_inline_tool_markup(&content) {
             // 兜底解析没产出调用，但原文确实带内联标记（未知工具 / 只有外层包装 / 残缺块）：
             // 认不出就只清理、不执行，否则标记会原样显示给用户。
             // 只对带标记的文本采用清理结果，避免普通回复被折叠空行、去首尾空白。
@@ -1258,6 +1262,15 @@ mod tests {
         assert_eq!(calls[0].name, "read_items");
         assert!(cleaned.trim().is_empty(), "调用块应当从正文里剔除");
 
+        // 文件只读工具同理：后续轮次用 DSML 发起 read_file 时要能到前端执行层，
+        // 由前端按开关决定放行/拦截（后端命令也会再查一次 allow_file_read）
+        let file_content =
+            "<invoke name=\"read_file\"><parameter name=\"path\">D:\\logs\\app.log</parameter></invoke>";
+        let (cleaned, file_calls) = finalize_reply(file_content.to_string(), Vec::new(), &[]);
+        assert_eq!(file_calls.len(), 1, "文件只读工具不该被后端白名单挡掉");
+        assert_eq!(file_calls[0].name, "read_file");
+        assert!(cleaned.trim().is_empty());
+
         // ⚠️ 但**会改数据的工具**在没声明的轮次里必须挡住 —— 这条底线不动
         let write_content =
             "<invoke name=\"select_items\"><parameter name=\"ids\">[\"a\"]</parameter></invoke>";
@@ -1293,5 +1306,18 @@ mod tests {
         let (cleaned, calls) = finalize_reply(plain.to_string(), Vec::new(), &[]);
         assert!(calls.is_empty());
         assert_eq!(cleaned, plain, "普通回复不该被折叠空行或去空白");
+    }
+
+    #[test]
+    fn tag_json_file_tool_call_is_parsed_and_cleaned() {
+        // 模型把文件工具写成 `<list_directory>{json}</list_directory>` 时，
+        // 兜底解析要产出调用并清掉标记，不能原样显示给用户。
+        let content = "看下这个目录。\n<list_directory>\n{\"path\":\n\"F:\\\\videos_res\"}\n</list_directory>";
+        let (cleaned, calls) = finalize_reply(content.to_string(), Vec::new(), &[]);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "list_directory");
+        assert_eq!(calls[0].arguments["path"], r"F:\videos_res");
+        assert!(cleaned.contains("看下这个目录。"));
+        assert!(!cleaned.contains("list_directory"), "标记不能泄漏: {}", cleaned);
     }
 }

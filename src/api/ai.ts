@@ -8,11 +8,15 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
+  AiChatProducer,
   AiChatReply,
   AiChatRequest,
+  AiDirectoryListing,
   AiProfileInput,
   AiProviderPreset,
   AiPublicConfig,
+  AiReadFileResult,
+  AiSummaryState,
 } from '../types/ai';
 
 /** 取内置服务商预设列表（设置页下拉框用）。 */
@@ -55,6 +59,42 @@ export async function setActiveAiProfile(profileId: string): Promise<AiPublicCon
 /** 设置 AI 数据目录（全局设置，不属于任何服务商）。 */
 export async function setAiDataDir(dataDir: string): Promise<AiPublicConfig> {
   return invoke<AiPublicConfig>('set_ai_data_dir', { dataDir });
+}
+
+/**
+ * 更新对话行为选项：工具轮次 + 是否允许读取本机文件。
+ * 两个值一起提交，后端在同一把配置闸里校验并原子落盘。
+ */
+export async function setAiOptions(
+  maxToolRounds: number,
+  allowFileRead: boolean,
+  allowedFileRoots: string[],
+): Promise<AiPublicConfig> {
+  return invoke<AiPublicConfig>('set_ai_options', {
+    maxToolRounds,
+    allowFileRead,
+    allowedFileRoots,
+  });
+}
+
+/**
+ * 只读列出本机目录（单层）。仅在后端允许文件读取时成功；
+ * 返回结构由 `aiFileTools.ts` 格式化为给模型/界面看的文本。
+ */
+export async function aiListDirectory(
+  path: string,
+  limit?: number,
+): Promise<AiDirectoryListing> {
+  return invoke<AiDirectoryListing>('ai_list_directory', { path, limit });
+}
+
+/** 只读读取本机文件（文本按行分页；非文本只返回元信息）。 */
+export async function aiReadFile(
+  path: string,
+  startLine?: number,
+  maxLines?: number,
+): Promise<AiReadFileResult> {
+  return invoke<AiReadFileResult>('ai_read_file', { path, startLine, maxLines });
 }
 
 /**
@@ -128,6 +168,7 @@ export async function aiChatStream(request: AiChatRequest, streamId: string): Pr
 
 /** 落盘的一条会话消息，与后端 ai/session.rs 的 AiSessionMessage 对应。 */
 export interface AiSessionMessage {
+  id?: string;
   role: 'user' | 'assistant';
   content: string;
   /** 附件文件名（存于 AI 数据目录的 attachments 下）。**只存名字，不存 base64** */
@@ -141,8 +182,8 @@ export interface AiSessionMessage {
   reasoningContent?: string;
   /** 这条 assistant 消息是本地生成的（工具查询结果），发请求时按用户侧内容处理 */
   localToolOutput?: boolean;
-  /** 产出这条回复的档案 id：思维链只回传给产出它的那份档案 */
-  producedByProfile?: string;
+  /** 产出这条回复时的完整模型身份签名；旧记录没有该字段时不回传思维链 */
+  producedBy?: AiChatProducer;
 }
 
 /**
@@ -156,6 +197,11 @@ export interface AiSessionPage {
   messages: AiSessionMessage[];
   /** 还有更早的没读（界面据此显示「加载更早」） */
   hasMore: boolean;
+}
+
+/** 游标分页结果：nextCursor 为空表示已到最早，否则继续传给 loadAiSessionPage。 */
+export interface AiSessionCursorPage extends AiSessionPage {
+  nextCursor: string | null;
 }
 
 /**
@@ -230,6 +276,34 @@ export async function loadAiSessionRange(
   maxMessages: number,
 ): Promise<AiSessionPage> {
   return invoke<AiSessionPage>('load_ai_session_range', { moduleId, endDate, maxMessages });
+}
+
+/** 游标分页加载历史。cursor 传上一页的 nextCursor，首次传 null。 */
+export async function loadAiSessionPage(
+  moduleId: string,
+  cursor: string | null,
+  maxMessages: number,
+): Promise<AiSessionCursorPage> {
+  return invoke<AiSessionCursorPage>('load_ai_session_page', { moduleId, cursor, maxMessages });
+}
+
+/** 重试前截断磁盘会话：目标消息及其后的全部内容都删除，并清掉摘要缓存。 */
+export async function truncateAiSessionFrom(
+  moduleId: string,
+  targetId: string,
+  targetAt?: number,
+): Promise<number> {
+  return invoke<number>('truncate_ai_session_from', { moduleId, targetId, targetAt });
+}
+
+/** 读取滚动摘要缓存；没有或损坏时返回 null。 */
+export async function loadAiSummary(moduleId: string): Promise<AiSummaryState | null> {
+  return invoke<AiSummaryState | null>('load_ai_summary', { moduleId });
+}
+
+/** 保存滚动摘要缓存。失败只影响重启后的连续性，由调用方记录日志。 */
+export async function saveAiSummary(moduleId: string, summary: AiSummaryState): Promise<void> {
+  return invoke<void>('save_ai_summary', { moduleId, summary });
 }
 
 /**

@@ -69,3 +69,11 @@ quick-xml = "0.38"
 # 所以这里只开 1 级：运行时接近 release 的一半以上，编译时间几乎不变。
 [profile.dev]
 opt-level = 1
+
+# 仅对主 crate 关闭增量编译。
+#
+# rustc 1.97.1 在本 crate 上开增量时，LLVM 会把一个匿名常量（serde 反序列化
+# 单态化产生的 anon.*.llvm.*）放到另一个 CGU，链接时报 LNK2019 无法解析。
+# 关闭后稳定通过；依赖不受影响（仍走各自的编译缓存），只影响本 crate 的重编速度。
+[profile.dev.package.LightC]
+incremental = false

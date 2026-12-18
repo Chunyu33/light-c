@@ -456,9 +456,10 @@ export function AiChatPanel({
         <button
           type="button"
           onClick={onClear}
+          disabled={isSending || isDeleting || isLoadingEarlier}
           title={t('clear')}
           aria-label={t('clear')}
-          className="shrink-0 rounded-lg p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          className="shrink-0 rounded-lg p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Eraser className="h-3.5 w-3.5" />
         </button>
@@ -479,7 +480,7 @@ export function AiChatPanel({
           <button
             type="button"
             onClick={onLoadEarlier}
-            disabled={isLoadingEarlier}
+            disabled={isLoadingEarlier || isSending || isDeleting}
             className="mx-auto flex items-center gap-1 rounded-full border border-[var(--border-color)] px-2.5 py-1 text-[0.79rem] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-60"
           >
             {isLoadingEarlier ? (
@@ -538,7 +539,7 @@ export function AiChatPanel({
                     <button
                       type="button"
                       onClick={() => onRetry(index)}
-                      disabled={isSending}
+                      disabled={isSending || isDeleting || isLoadingEarlier}
                       title={t('retry')}
                       aria-label={t('retry')}
                       className="rounded-lg p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
@@ -626,7 +627,8 @@ export function AiChatPanel({
           <button
             type="button"
             onClick={onRetryLast}
-            className="ml-auto shrink-0 rounded-lg border border-[var(--color-danger)]/40 px-2 py-0.5 transition-colors hover:bg-[var(--color-danger)]/10"
+            disabled={isSending || isDeleting || isLoadingEarlier}
+            className="ml-auto shrink-0 rounded-lg border border-[var(--color-danger)]/40 px-2 py-0.5 transition-colors hover:bg-[var(--color-danger)]/10 disabled:cursor-not-allowed disabled:opacity-40"
           >
             {t('retry')}
           </button>

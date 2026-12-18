@@ -59,6 +59,17 @@ pub fn set_ai_data_dir(data_dir: String) -> Result<AiPublicConfig, String> {
     Ok(crate::ai::read_public_config())
 }
 
+/// 更新对话行为选项（工具轮次 + 是否允许读取本机文件）。两个值原子写入，避免半更新。
+#[tauri::command]
+pub fn set_ai_options(
+    max_tool_rounds: u32,
+    allow_file_read: bool,
+    allowed_file_roots: Vec<String>,
+) -> Result<AiPublicConfig, String> {
+    crate::ai::update_options(max_tool_rounds, allow_file_read, allowed_file_roots)?;
+    Ok(crate::ai::read_public_config())
+}
+
 /// 测试连通性：能成功拉到模型列表，说明地址、密钥、网络三者都通了。
 #[tauri::command]
 pub async fn test_ai_connection() -> Result<Vec<String>, String> {
@@ -208,6 +219,41 @@ pub fn load_ai_session_range(
 #[tauri::command]
 pub fn clear_ai_module_session(module_id: String) -> Result<(), String> {
     crate::ai::clear_all_sessions(&module_id)
+}
+
+/// 游标分页加载历史：不按整天截断，单日消息再多也能逐页完整翻到。
+#[tauri::command]
+pub fn load_ai_session_page(
+    module_id: String,
+    cursor: Option<String>,
+    max_messages: usize,
+) -> Result<crate::ai::AiSessionCursorPage, String> {
+    crate::ai::load_session_page(&module_id, cursor, max_messages)
+}
+
+/// 重试时从目标消息起截断磁盘历史（目标及其后的内容都删除）。
+#[tauri::command]
+pub fn truncate_ai_session_from(
+    module_id: String,
+    target_id: String,
+    target_at: Option<i64>,
+) -> Result<usize, String> {
+    crate::ai::truncate_from(&module_id, &target_id, target_at)
+}
+
+/// 读取滚动摘要的持久化状态（不存在或损坏时返回 None，由前端重建）。
+#[tauri::command]
+pub fn load_ai_summary(module_id: String) -> Result<Option<crate::ai::AiSummaryState>, String> {
+    crate::ai::load_summary(&module_id)
+}
+
+/// 保存滚动摘要状态。派生的缓存，失败只影响重启后的连续性，不阻塞本轮对话。
+#[tauri::command]
+pub fn save_ai_summary(
+    module_id: String,
+    summary: crate::ai::AiSummaryState,
+) -> Result<(), String> {
+    crate::ai::save_summary(&module_id, &summary)
 }
 
 /// 流式对话：增量通过事件推送，命令最终返回完整正文。

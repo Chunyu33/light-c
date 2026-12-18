@@ -20,6 +20,7 @@ import {
   saveAiProfile,
   setActiveAiProfile,
   setAiDataDir,
+  setAiOptions,
   testAiConnection,
 } from '../../api/ai';
 import { openInFolder, pickFolderDialog } from '../../api/commands';
@@ -81,6 +82,12 @@ function TextField({
   );
 }
 
+interface AiBehaviorOptions {
+  maxToolRounds: number;
+  allowFileRead: boolean;
+  allowedFileRoots: string[];
+}
+
 export function AiSettings() {
   const { t } = useTranslation('settings');
   const { showToast } = useToast();
@@ -105,6 +112,49 @@ export function AiSettings() {
   // AI 数据目录：留空 = 跟随主数据目录（默认位置，显示为占位提示）。
   // 它是**全局设置**，不属于某个服务商 —— 换服务商不该把聊天记录也搬走。
   const [dataDir, setDataDir] = useState('');
+  // 全局对话行为选项：文件读取开关（默认关）与工具轮次（2~20，默认 8）。
+  // 与数据目录一样落在后端配置里，改动即保存，不跟档案草稿走。
+  const [allowFileRead, setAllowFileRead] = useState(false);
+  const [maxToolRoundsText, setMaxToolRoundsText] = useState('8');
+  const [allowedFileRoots, setAllowedFileRoots] = useState<string[]>([]);
+  /**
+   * 全局选项的即时镜像与写入队列：
+   * 失焦提交轮次、点击开关、添加目录可能在同一帧各自读到旧的 React state，
+   * 直接发多个 setAiOptions 会发生“后发请求覆盖先发请求”的丢更新。所有修改都基于
+   * optionsRef 的最新快照，按队列顺序落盘；回滚以最后一次成功保存的快照为准。
+   */
+  const optionsRef = useRef<AiBehaviorOptions>({
+    maxToolRounds: 8,
+    allowFileRead: false,
+    allowedFileRoots: [],
+  });
+  const savedOptionsRef = useRef<AiBehaviorOptions>({
+    maxToolRounds: 8,
+    allowFileRead: false,
+    allowedFileRoots: [],
+  });
+  const optionsSaveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingOptionSavesRef = useRef(0);
+
+  const mirrorOptions = useCallback((next: AiBehaviorOptions) => {
+    optionsRef.current = next;
+    setAllowFileRead(next.allowFileRead);
+    setMaxToolRoundsText(String(next.maxToolRounds));
+    setAllowedFileRoots(next.allowedFileRoots);
+  }, []);
+
+  const syncOptionsFromConfig = useCallback(
+    (config: AiPublicConfig, updateSaved: boolean) => {
+      const next: AiBehaviorOptions = {
+        maxToolRounds: config.maxToolRounds ?? 8,
+        allowFileRead: Boolean(config.allowFileRead),
+        allowedFileRoots: config.allowedFileRoots ?? [],
+      };
+      if (updateSaved) savedOptionsRef.current = next;
+      mirrorOptions(next);
+    },
+    [mirrorOptions],
+  );
   // 当前正在编辑的档案 id。表单里的字段都属于它。
   const [activeId, setActiveId] = useState('');
   // 思考强度。**默认空 = 不发这个参数** —— 无法自动探测模型是否支持，
@@ -137,6 +187,7 @@ export function AiSettings() {
         setModelOptions(active?.models ?? []);
         setReasoningEffort(active?.reasoningEffort ?? '');
         setDataDir(config.dataDir || '');
+        syncOptionsFromConfig(config, true);
 
         // 模型列表为空时自动拉一次：用户不该为了"看见有哪些模型"先去点一次测试连接。
         // 失败在这里静默忽略 —— 多半是还没填密钥或没联网，点「测试连接」会给明确错误。
@@ -274,6 +325,7 @@ export function AiSettings() {
       setModel(active?.model || '');
       setModelOptions(active?.models ?? []);
       setReasoningEffort(active?.reasoningEffort ?? '');
+      syncOptionsFromConfig(config, true);
       setApiKey('');
       setErrorMessage('');
       // 磁盘上的配置已经变了 —— 通知助手重新读取，否则它那份副本还是旧的，
@@ -300,6 +352,10 @@ export function AiSettings() {
     void getAiConfig()
       .then((config) => {
         setSaved(config);
+        // 全局选项（不是档案草稿）：外部改动也要同步，避免这里是旧值
+        // 本地还有未完成的选项写入时，广播回来的可能是旧快照；不要用它覆盖更新的草稿。
+        // 队列完成后会成功广播并重新触发这里，最终与后端一致。
+        if (pendingOptionSavesRef.current === 0) syncOptionsFromConfig(config, true);
         // 编辑中保留用户草稿：只换基准值，别覆盖他正在填的模型名
         if (isEditingRef.current) return;
         const active = config.profiles.find((item) => item.id === config.activeProfileId) ?? config.profiles[0];
@@ -463,6 +519,100 @@ export function AiSettings() {
       }
     },
     [applyConfig],
+  );
+
+  /** 把最新选项快照排进串行保存队列；并发修改按顺序落盘，最后一次快照一定胜出。 */
+  const queuePersistOptions = useCallback(
+    (next: AiBehaviorOptions) => {
+      const snapshot: AiBehaviorOptions = {
+        ...next,
+        allowedFileRoots: [...next.allowedFileRoots],
+      };
+      mirrorOptions(snapshot);
+      pendingOptionSavesRef.current += 1;
+      setErrorMessage('');
+      const task = optionsSaveChainRef.current.then(async () => {
+        try {
+          const returned = await setAiOptions(
+            snapshot.maxToolRounds,
+            snapshot.allowFileRead,
+            snapshot.allowedFileRoots,
+          );
+          const savedSnapshot: AiBehaviorOptions = {
+            maxToolRounds: returned.maxToolRounds ?? snapshot.maxToolRounds,
+            allowFileRead: Boolean(returned.allowFileRead),
+            allowedFileRoots: returned.allowedFileRoots ?? [],
+          };
+          savedOptionsRef.current = savedSnapshot;
+          // 只有当前没有任何更新的本地修改时，才用后端响应回填界面与整份 saved；
+          // 否则保留用户更新的快照，等队列里后面的请求把它写进去。
+          if (optionsRef.current === snapshot) {
+            optionsRef.current = savedSnapshot;
+            mirrorOptions(savedSnapshot);
+            setSaved(returned);
+            setErrorMessage('');
+          }
+          // 助手面板持有一份配置副本：不广播的话开关/轮次要等重开面板才生效。
+          notifyAiConfigChanged();
+        } catch (error) {
+          if (optionsRef.current === snapshot) {
+            const rollback = savedOptionsRef.current;
+            mirrorOptions({ ...rollback, allowedFileRoots: [...rollback.allowedFileRoots] });
+            setErrorMessage(String(error));
+          } else {
+            // 已有更新的本地修改，失败的是旧快照；后续队列项会继续尝试写最新值。
+            console.error('保存 AI 选项旧快照失败:', error);
+          }
+        } finally {
+          pendingOptionSavesRef.current = Math.max(0, pendingOptionSavesRef.current - 1);
+        }
+      });
+      optionsSaveChainRef.current = task;
+    },
+    [mirrorOptions],
+  );
+
+  /** 轮次输入框失焦/回车时提交；非 2~20 的整数直接回退到已保存值。 */
+  const handleCommitToolRounds = useCallback(() => {
+    const parsed = Number(maxToolRoundsText.trim());
+    const current = optionsRef.current;
+    if (!Number.isInteger(parsed) || parsed < 2 || parsed > 20) {
+      setMaxToolRoundsText(String(current.maxToolRounds));
+      return;
+    }
+    if (parsed === current.maxToolRounds) {
+      setMaxToolRoundsText(String(parsed));
+      return;
+    }
+    queuePersistOptions({ ...current, maxToolRounds: parsed });
+  }, [maxToolRoundsText, queuePersistOptions]);
+
+  /** 添加一个用户明确授权的读取根目录；后端仍会在每次文件调用时校验真实路径。 */
+  const handleAddFileRoot = useCallback(async () => {
+    try {
+      const folder = await pickFolderDialog();
+      if (folder === null || !folder.trim()) return;
+      const current = optionsRef.current;
+      const key = folder.trim().split('/').join('\\').toLowerCase();
+      if (current.allowedFileRoots.some((root) => root.split('/').join('\\').toLowerCase() === key)) return;
+      queuePersistOptions({
+        ...current,
+        allowedFileRoots: [...current.allowedFileRoots, folder.trim()],
+      });
+    } catch (error) {
+      setErrorMessage(String(error));
+    }
+  }, [queuePersistOptions]);
+
+  const handleRemoveFileRoot = useCallback(
+    (root: string) => {
+      const current = optionsRef.current;
+      queuePersistOptions({
+        ...current,
+        allowedFileRoots: current.allowedFileRoots.filter((item) => item !== root),
+      });
+    },
+    [queuePersistOptions],
   );
 
   return (
@@ -775,6 +925,84 @@ export function AiSettings() {
             ) : null}
           </div>
         </SettingRow>
+      </div>
+
+      {/* 对话行为（全局）：文件读取开关默认关闭；工具轮次控制一次提问最多连续查几轮。
+          两项都改动即保存，和上面的数据目录一样不归属某份档案草稿。 */}
+      <div className="glass-block bg-[var(--bg-main)] rounded-2xl p-5 space-y-5">
+        <SettingRow
+          title={t('aiAssistant.fileReadEnable')}
+          description={t('aiAssistant.fileReadEnableDesc')}
+        >
+          <Switch
+            checked={allowFileRead}
+            onChange={(checked) => {
+              queuePersistOptions({
+                ...optionsRef.current,
+                allowFileRead: checked,
+              });
+            }}
+            aria-label={t('aiAssistant.fileReadEnable')}
+          />
+        </SettingRow>
+        <div className="border-t border-[var(--border-color)] pt-5 space-y-3">
+          <SettingRow
+            title={t('aiAssistant.fileReadRoots')}
+            description={t('aiAssistant.fileReadRootsDesc')}
+          >
+            <button
+              type="button"
+              onClick={() => void handleAddFileRoot()}
+              className="shrink-0 rounded-xl border border-[var(--border-color)] px-3 py-2 text-sm text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)]"
+            >
+              {t('aiAssistant.fileReadRootAdd')}
+            </button>
+          </SettingRow>
+          {allowedFileRoots.length === 0 ? (
+            <p className="text-xs text-[var(--text-muted)]">{t('aiAssistant.fileReadRootsEmpty')}</p>
+          ) : (
+            <div className="space-y-1.5">
+              {allowedFileRoots.map((root) => (
+                <div
+                  key={root}
+                  className="flex items-center gap-2 rounded-xl border border-[var(--border-color)] px-3 py-1.5"
+                >
+                  <span className="min-w-0 flex-1 truncate text-xs text-[var(--text-secondary)]" title={root}>
+                    {root}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveFileRoot(root)}
+                    className="shrink-0 rounded-lg px-2 py-1 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--color-danger)]"
+                  >
+                    {t('aiAssistant.fileReadRootRemove')}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="border-t border-[var(--border-color)] pt-5">
+          <SettingRow
+            title={t('aiAssistant.maxToolRounds')}
+            description={t('aiAssistant.maxToolRoundsDesc')}
+          >
+            <input
+              type="number"
+              min={2}
+              max={20}
+              step={1}
+              value={maxToolRoundsText}
+              aria-label={t('aiAssistant.maxToolRounds')}
+              onChange={(event) => setMaxToolRoundsText(event.target.value)}
+              onBlur={handleCommitToolRounds}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur();
+              }}
+              className="w-20 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] px-3 py-2 text-center text-sm text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--brand-green)]"
+            />
+          </SettingRow>
+        </div>
       </div>
 
       <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t('aiAssistant.privacyNote')}</p>

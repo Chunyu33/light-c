@@ -51,7 +51,22 @@ pub struct AiProfile {
     pub reasoning_effort: String,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+/// 单次对话允许的工具轮次：默认 8，范围 2~20。
+///
+/// 至少 2 轮 —— 工具轮之后必须还有一轮让模型作答；上限 20 防止配置失误导致无限请求。
+pub const DEFAULT_MAX_TOOL_ROUNDS: u32 = 8;
+pub const MIN_TOOL_ROUNDS: u32 = 2;
+pub const MAX_TOOL_ROUNDS: u32 = 20;
+
+fn default_max_tool_rounds() -> u32 {
+    DEFAULT_MAX_TOOL_ROUNDS
+}
+
+fn default_allow_file_read() -> bool {
+    false
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiStoredConfig {
     #[serde(default)]
@@ -62,6 +77,28 @@ pub struct AiStoredConfig {
     /// 换服务商不该把聊天记录也搬走。
     #[serde(default)]
     pub data_dir: String,
+    /// 工具循环最多几轮（含最后强制作答的一轮）。全局设置，缺省按 8。
+    #[serde(default = "default_max_tool_rounds")]
+    pub max_tool_rounds: u32,
+    /// 是否允许 AI 读取本机文件。**默认关闭**：文件内容会发给第三方模型，必须由用户主动开启。
+    #[serde(default = "default_allow_file_read")]
+    pub allow_file_read: bool,
+    /// 用户明确授权给 AI 读取的根目录。默认空：即使总开关打开，没有授权目录也拒绝读取。
+    #[serde(default)]
+    pub allowed_file_roots: Vec<String>,
+}
+
+impl Default for AiStoredConfig {
+    fn default() -> Self {
+        Self {
+            active_profile_id: String::new(),
+            profiles: Vec::new(),
+            data_dir: String::new(),
+            max_tool_rounds: DEFAULT_MAX_TOOL_ROUNDS,
+            allow_file_read: false,
+            allowed_file_roots: Vec::new(),
+        }
+    }
 }
 
 impl AiStoredConfig {
@@ -107,9 +144,15 @@ pub struct AiPublicConfig {
     pub active_profile_id: String,
     pub profiles: Vec<AiPublicProfile>,
     pub data_dir: String,
-    /// **解析后的真实目录**（配置为空时就是默认位置）。
+    /// 解析后的真实数据目录（配置为空时就是默认位置）。
     /// 界面要显示"到底存在哪"并支持一键打开，靠前端自己拼是拼不出来的。
     pub resolved_data_dir: String,
+    /// 单次对话最多工具轮次
+    pub max_tool_rounds: u32,
+    /// 是否允许 AI 读取本机文件（默认关闭）
+    pub allow_file_read: bool,
+    /// 用户授权的本机文件根目录（默认空，后端逐个路径校验）
+    pub allowed_file_roots: Vec<String>,
 }
 
 /// 解析后的 AI 数据根目录：配置为空时回落到「数据目录/ai」。
@@ -192,6 +235,7 @@ fn migrate_legacy(value: &serde_json::Value) -> Option<AiStoredConfig> {
         active_profile_id: profile.id.clone(),
         profiles: vec![profile],
         data_dir: text("dataDir"),
+        ..Default::default()
     })
 }
 
@@ -632,6 +676,9 @@ pub fn read_public_config() -> AiPublicConfig {
             .collect(),
         data_dir: stored.data_dir.clone(),
         resolved_data_dir: resolve_data_dir().to_string_lossy().to_string(),
+        max_tool_rounds: stored.max_tool_rounds,
+        allow_file_read: stored.allow_file_read,
+        allowed_file_roots: stored.allowed_file_roots.clone(),
     }
 }
 
@@ -666,6 +713,64 @@ pub fn set_data_dir(data_dir: String) -> Result<AiStoredConfig, String> {
     Ok(config)
 }
 
+/// 是否允许 AI 读取本机文件。
+///
+/// 文件读取命令执行前自己再查一次配置：前端不声明工具只是软约束，
+/// 命令层必须守住"用户没开这个开关就不能读"这条线。
+pub fn is_file_read_allowed() -> bool {
+    read_config().allow_file_read
+}
+
+/// 清洗授权目录：去空白、去重（Windows 大小写不敏感）并设置数量与长度上限，
+/// 防止界面异常传入几百条重复路径把配置文件和每次读取校验拖慢。
+fn normalize_allowed_roots(roots: Vec<String>) -> Result<Vec<String>, String> {
+    let mut normalized = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for root in roots {
+        let trimmed = root.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().count() > 1024 {
+            return Err("允许读取的目录路径过长".to_string());
+        }
+        let key = trimmed.replace('/', "\\").to_lowercase();
+        if seen.insert(key) {
+            normalized.push(trimmed.to_string());
+        }
+    }
+    if normalized.len() > 32 {
+        return Err("最多只能授权 32 个读取目录".to_string());
+    }
+    Ok(normalized)
+}
+
+/// 更新对话行为选项（轮次 / 文件读取开关 / 授权目录）。三值一起写，避免半更新状态。
+pub fn update_options(
+    max_tool_rounds: u32,
+    allow_file_read: bool,
+    allowed_file_roots: Vec<String>,
+) -> Result<AiStoredConfig, String> {
+    if !(MIN_TOOL_ROUNDS..=MAX_TOOL_ROUNDS).contains(&max_tool_rounds) {
+        return Err(format!(
+            "工具轮次必须在 {} 到 {} 之间: {}",
+            MIN_TOOL_ROUNDS, MAX_TOOL_ROUNDS, max_tool_rounds
+        ));
+    }
+    let _guard = lock_config();
+    let mut config = read_config();
+    config.max_tool_rounds = max_tool_rounds;
+    config.allow_file_read = allow_file_read;
+    config.allowed_file_roots = normalize_allowed_roots(allowed_file_roots)?;
+    save_config(config.clone())?;
+    Ok(config)
+}
+
+/// 文件工具读取当前授权根目录。总开关在命令入口单独检查。
+pub fn allowed_file_roots() -> Vec<String> {
+    read_config().allowed_file_roots
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -698,7 +803,7 @@ mod tests {
         let mut config = AiStoredConfig {
             active_profile_id: String::new(),
             profiles: Vec::new(),
-            data_dir: String::new(),
+            ..Default::default()
         };
         let first = next_profile_id(&config);
         config.profiles.push(AiProfile {
@@ -855,8 +960,44 @@ mod tests {
                 ..Default::default()
             }],
             data_dir: String::new(),
+            ..Default::default()
         };
         assert_eq!(config.active_profile().map(|p| p.id.as_str()), Some("p_1"));
+    }
+
+    /// 旧配置文件没有新字段：缺省时轮次必须是 8、文件读取必须关闭，不能变成 0 轮或默认开启。
+    #[test]
+    fn missing_option_fields_fall_back_to_safe_defaults() {
+        let config: AiStoredConfig =
+            serde_json::from_str(r#"{"activeProfileId":"","profiles":[],"dataDir":""}"#)
+                .expect("旧结构应能反序列化");
+        assert_eq!(config.max_tool_rounds, DEFAULT_MAX_TOOL_ROUNDS);
+        assert!(!config.allow_file_read, "默认绝不能允许读本机文件");
+        assert!(config.allowed_file_roots.is_empty(), "默认没有授权任何读取目录");
+
+        let default = AiStoredConfig::default();
+        assert_eq!(default.max_tool_rounds, DEFAULT_MAX_TOOL_ROUNDS);
+        assert!(!default.allow_file_read);
+        assert!(default.allowed_file_roots.is_empty());
+    }
+
+    /// 轮次越界要在写盘前拒绝，不能把坏值落进配置。
+    #[test]
+    fn update_options_rejects_out_of_range_rounds() {
+        assert!(update_options(MIN_TOOL_ROUNDS - 1, false, Vec::new()).is_err());
+        assert!(update_options(MAX_TOOL_ROUNDS + 1, false, Vec::new()).is_err());
+    }
+
+    #[test]
+    fn allowed_roots_are_trimmed_and_deduplicated_case_insensitively() {
+        let roots = normalize_allowed_roots(vec![
+            "  C:\\Logs  ".to_string(),
+            "c:/logs".to_string(),
+            "".to_string(),
+            "D:\\Data".to_string(),
+        ])
+        .expect("合法目录应通过清洗");
+        assert_eq!(roots, vec!["C:\\Logs".to_string(), "D:\\Data".to_string()]);
     }
 
     #[test]

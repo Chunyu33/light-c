@@ -17,6 +17,7 @@
 mod attachment;
 mod client;
 mod config;
+mod file_tools;
 mod presets;
 mod session;
 mod stream;
@@ -27,12 +28,17 @@ mod tools;
 pub use attachment::{read_attachment, read_picked_image, save_attachment, PICK_IMAGE_EXTENSIONS};
 pub use client::{chat_once, chat_stream, fetch_models, AiChatReply, AiChatRequest};
 pub use config::{
-    cache_fetched_models, clear_profile_key, delete_profile, read_public_config, set_active_profile,
-    set_data_dir,
-    upsert_profile, AiProfile, AiPublicConfig,
+    allowed_file_roots, cache_fetched_models, clear_profile_key, delete_profile, is_file_read_allowed,
+    read_public_config, set_active_profile, set_data_dir, update_options, upsert_profile, AiProfile,
+    AiPublicConfig,
+};
+pub use file_tools::{
+    authorize_file_path, list_directory, list_directory_resolved, read_file, read_file_resolved,
+    DirectoryListing, FileToolError, ReadFileResult,
 };
 pub use presets::{list_providers, AiProviderPreset};
 pub use session::{
-    append_message, clear_all_sessions, clear_session, load_session, load_session_range,
-    sessions_root, AiSessionMessage, AiSessionPage,
+    append_message, clear_all_sessions, clear_session, load_session, load_session_page,
+    load_session_range, load_summary, save_summary, sessions_root, truncate_from,
+    AiSessionCursorPage, AiSessionMessage, AiSessionPage, AiSummaryState,
 };

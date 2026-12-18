@@ -4,6 +4,13 @@ English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 
 Older release notes live on the [GitHub Releases page](https://github.com/evanlau/LightC/releases).
 
+## Unreleased
+
+- Long AI conversations are more reliable: earlier content is folded into a summary that survives restarts; a busy day's history can still be loaded in full, and retrying or reopening no longer brings back discarded answers.
+- The AI assistant can now read local files read-only after you add the folders it may access in Settings; credentials and other sensitive files are still refused.
+- AI tool calls are more reliable: fixed occasional "the model does not support streaming" errors and raw tool-call markup showing up in replies; complex questions can take more tool rounds while total content stays bounded, and retrying an image question keeps the image.
+- In liquid glass mode, the AI chat panel header has an opacity slider (35%–100%, double-click to reset), and the image button now opens the system picture picker.
+
 ## v2.19.5
 
 - Large files can be excluded: one click hides a file from every future scan, and the list at the top of the module lets you undo it anytime.

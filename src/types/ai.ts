@@ -45,6 +45,82 @@ export interface AiPublicConfig {
   dataDir: string;
   /** 解析后的真实目录，界面直接显示并支持一键打开 */
   resolvedDataDir: string;
+  /** 单次对话最多工具轮次（全局设置，2~20，默认 8） */
+  maxToolRounds: number;
+  /** 是否允许 AI 读取本机文件（全局设置，默认关闭） */
+  allowFileRead: boolean;
+  /** 用户明确授权的本机读取根目录（默认空；为空时即使总开关打开也拒绝读取） */
+  allowedFileRoots: string[];
+}
+
+/** 产出某条 assistant 消息时的模型身份签名。思维链只在签名完全一致时回传。 */
+export interface AiChatProducer {
+  profileId: string;
+  providerId: string;
+  baseUrl: string;
+  model: string;
+  reasoningEffort: string;
+}
+
+/** 滚动摘要持久化状态（与 Rust 的 AiSummaryState 一致）。 */
+export interface AiSummaryEntry {
+  turnId: string;
+  at: number;
+  line: string;
+}
+
+export interface AiSummaryState {
+  entries: AiSummaryEntry[];
+  omittedLines: number;
+  coveredTurnIds: string[];
+}
+
+/** 本机文件只读工具：目录项类型。 */
+export type AiDirectoryEntryKind = 'dir' | 'file' | 'symlink' | 'other';
+
+/** 列目录返回的单条目录项。 */
+export interface AiDirectoryEntry {
+  name: string;
+  kind: AiDirectoryEntryKind;
+  size: number | null;
+  /** Unix 毫秒时间戳；取不到时为 null */
+  modified: number | null;
+}
+
+/** `ai_list_directory` 的返回值。 */
+export interface AiDirectoryListing {
+  path: string;
+  entries: AiDirectoryEntry[];
+  truncated: boolean;
+  limit: number;
+}
+
+/** `ai_read_file` 返回的一行文本。 */
+export interface AiFileLine {
+  number: number;
+  text: string;
+  lineTruncated: boolean;
+}
+
+/** `ai_read_file` 的返回值；非文本类型没有 content/lines，只有元信息。 */
+export interface AiReadFileResult {
+  path: string;
+  /** text / image / document / binary */
+  kind: 'text' | 'image' | 'document' | 'binary';
+  size: number;
+  modified: number | null;
+  content: string | null;
+  lines: AiFileLine[];
+  startLine: number;
+  endLine: number;
+  totalLines: number;
+  truncated: boolean;
+}
+
+/** 文件工具的失败原因（后端按 code 分类，前端映射四语言文案）。 */
+export interface AiFileToolError {
+  code: string;
+  detail: string;
 }
 
 /**
@@ -76,6 +152,8 @@ export interface AiChatImage {
 }
 
 export interface AiChatMessage {
+  /** 稳定标识：重试截断、摘要去重依赖；旧消息可能没有 */
+  id?: string;
   role: 'system' | 'user' | 'assistant';
   content: string;
   /** 图片附件；为空时按纯文本发送，与加入此功能之前的请求完全一致 */
@@ -87,11 +165,10 @@ export interface AiChatMessage {
    */
   reasoningContent?: string;
   /**
-   * 产出这条回复的**档案 id**。思维链只对产出它的那家服务商有意义 ——
-   * 换一家（尤其严格的第三方网关）就变成未知字段，可能被 400 拒掉，
-   * 所以发请求时只回传"当前档案自己产出的"那些。
+   * 产出这条回复时的模型身份签名。只有档案、服务商、地址、模型都一致时才回传思维链；
+   * 旧记录没有签名，按不匹配处理（宁可少回传）。
    */
-  producedByProfile?: string;
+  producedBy?: AiChatProducer;
   /**
    * 这条 assistant 消息是**本地生成的**（工具查询结果），不是模型说的话。
    * 发请求时会按用户侧内容处理 —— 否则会变成"一条没有 reasoning_content 的 assistant"。

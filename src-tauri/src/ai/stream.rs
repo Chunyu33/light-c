@@ -14,9 +14,7 @@
 // ============================================================================
 
 use super::presets::AiProtocol;
-use super::tools::{
-    AiToolCall, TOOL_PROPOSE_DELETE, TOOL_READ_ITEMS, TOOL_READ_ITEM_DETAIL, TOOL_SELECT_ITEMS,
-};
+use super::tools::{is_known_tool, AiToolCall};
 use std::collections::BTreeMap;
 
 /// 一次工具调用的分片累积。
@@ -186,13 +184,9 @@ impl StreamDecoder {
     pub fn take_tool_calls(&mut self) -> Vec<AiToolCall> {
         std::mem::take(&mut self.partial_tools)
             .into_iter()
-            .filter(|(_, call)| {
-                !call.name.is_empty()
-                    && (call.name == TOOL_SELECT_ITEMS
-                        || call.name == TOOL_PROPOSE_DELETE
-                        || call.name == TOOL_READ_ITEMS
-                        || call.name == TOOL_READ_ITEM_DETAIL)
-            })
+            // 只认已知工具清单（含文件读取工具）：清单统一放 tools.rs，
+            // 漏改这里会让原生的文件工具调用被静默丢掉 → 最终报「没有返回任何内容」
+            .filter(|(_, call)| !call.name.is_empty() && is_known_tool(&call.name))
             .map(|(_, call)| AiToolCall {
                 call_id: call.id,
                 name: call.name,
@@ -362,10 +356,32 @@ mod tests {
 
     #[test]
     fn unknown_tool_names_are_dropped_in_stream() {
-        // 只认声明过的两个工具，别的一律丢弃 —— 免得出现"没声明的工具被执行"
+        // 只认已知工具清单，别的一律丢弃 —— 免得出现"没声明的工具被执行"
         let mut decoder = StreamDecoder::new(AiProtocol::OpenAi);
         decoder.push("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"x\",\"function\":{\"name\":\"run_shell\",\"arguments\":\"{}\"}}]}}]}\n");
         assert!(decoder.take_tool_calls().is_empty());
+    }
+
+    #[test]
+    fn native_file_tool_calls_survive_stream_parsing() {
+        // 文件工具是后加的：流式白名单漏了它们时，原生 tool_calls 被丢光，
+        // 界面只会看到「服务端没有返回任何内容」。这里钉住两条文件工具都不再被过滤。
+        let mut decoder = StreamDecoder::new(AiProtocol::OpenAi);
+        decoder.push(
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"list_directory","arguments":"{\"path\":\"F:\\\\videos_res\"}"}}]}}]}
+"#,
+        );
+        decoder.push(
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_2","function":{"name":"read_file","arguments":"{\"path\":\"a.txt\",\"start_line\":2}"}}]}}]}
+"#,
+        );
+
+        let calls = decoder.take_tool_calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].name, "list_directory");
+        assert_eq!(calls[0].arguments["path"], r"F:\videos_res");
+        assert_eq!(calls[1].name, "read_file");
+        assert_eq!(calls[1].arguments["start_line"], 2);
     }
 
     #[test]

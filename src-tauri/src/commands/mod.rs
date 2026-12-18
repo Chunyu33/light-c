@@ -7,6 +7,7 @@
 // ============================================================================
 
 mod ai;
+mod ai_file_tools;
 mod ai_models;
 mod app;
 mod big_file_exclusions;
@@ -30,6 +31,7 @@ mod verify;
 
 // 公共类型（供前端和其他模块使用）
 pub use ai::*;
+pub use ai_file_tools::*;
 pub use ai_models::*;
 pub use app::*;
 pub use big_file_exclusions::*;
