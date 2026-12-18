@@ -63,6 +63,10 @@ pub struct AiSessionMessage {
     /// **只存文件名，不存 base64** —— 否则会话文件会被图片撑爆。
     #[serde(default)]
     pub images: Vec<String>,
+    /// 文本类文档附件：解码后的文本直接随会话落盘（单篇最多约 8000 字），
+    /// 不保存原始二进制，重启后仍可展示与重试。
+    #[serde(default)]
+    pub documents: Vec<AiSessionDocument>,
     /// Unix 毫秒时间戳，便于按时间排序与展示
     pub at: i64,
     /// 思考模式下这一轮的思维链。
@@ -84,6 +88,15 @@ pub struct AiSessionMessage {
     /// 这个字段就是判断依据，必须落盘。旧记录没有签名，按不匹配处理（宁可少回传）。
     #[serde(default)]
     pub produced_by: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSessionDocument {
+    pub name: String,
+    pub text: String,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 /// 滚动摘要的一条可保留记录。`at` 是这一轮的排序依据：
@@ -699,6 +712,7 @@ mod tests {
             role: role.to_string(),
             content: content.to_string(),
             images: Vec::new(),
+            documents: Vec::new(),
             at,
             reasoning_content: None,
             local_tool_output: false,

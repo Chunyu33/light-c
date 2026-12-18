@@ -267,7 +267,7 @@ fn file_kind_by_extension(path: &Path) -> Option<&'static str> {
 
 /// 将字节解码成文本：UTF-8（含 BOM）→ UTF-16（BOM）→ Windows ANSI(936/GBK，系统原生 API)。
 /// 解码不了返回 None，由调用方按"binary"处理。
-fn decode_text(bytes: &[u8]) -> Option<String> {
+pub(super) fn decode_text(bytes: &[u8]) -> Option<String> {
     // UTF-16 BOM 必须在 UTF-8 判断之前处理（LE 的 FF FE 字节序列本身不是合法 UTF-8）
     if bytes.starts_with(&[0xFF, 0xFE]) {
         return decode_utf16(&bytes[2..], true);

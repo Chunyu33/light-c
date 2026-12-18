@@ -8,6 +8,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
+  AiChatDocument,
   AiChatProducer,
   AiChatReply,
   AiChatRequest,
@@ -69,11 +70,13 @@ export async function setAiOptions(
   maxToolRounds: number,
   allowFileRead: boolean,
   allowedFileRoots: string[],
+  contextWindowTokens: number,
 ): Promise<AiPublicConfig> {
   return invoke<AiPublicConfig>('set_ai_options', {
     maxToolRounds,
     allowFileRead,
     allowedFileRoots,
+    contextWindowTokens,
   });
 }
 
@@ -173,6 +176,8 @@ export interface AiSessionMessage {
   content: string;
   /** 附件文件名（存于 AI 数据目录的 attachments 下）。**只存名字，不存 base64** */
   images?: string[];
+  /** 文本类文档附件：内容直接随会话落盘（单篇上限很小），重启后仍可重试/发送 */
+  documents?: AiChatDocument[];
   /** Unix 毫秒时间戳 */
   at: number;
   /**
@@ -227,22 +232,25 @@ export async function readAiAttachment(name: string): Promise<string> {
   return invoke<string>('read_ai_attachment', { name });
 }
 
-/** 原生选图对话框选回的一张图片（data URL 由后端读出，前端再构造 File 压缩）。 */
-export interface AiPickedImage {
+/** 原生附件对话框选回的一项：图片返回 dataUrl，文本类文档返回 text。 */
+export interface AiPickedAttachment {
   name: string;
-  mediaType: string;
-  dataUrl: string;
+  kind: 'image' | 'document';
+  mediaType?: string;
+  dataUrl?: string;
+  text?: string;
+  truncated?: boolean;
 }
 
-/** 原生选图结果：`total` 是对话框里的选中总数，`items` 最多包含 `maxFiles` 张。 */
-export interface AiPickedImages {
-  items: AiPickedImage[];
+/** 原生附件选择结果：`total` 是选中总数，`items` 最多包含 `maxFiles` 项。 */
+export interface AiPickedAttachments {
+  items: AiPickedAttachment[];
   total: number;
 }
 
-/** 打开系统图片选择框（原生对话框），返回最多 `maxFiles` 张图片的 data URL。 */
-export async function pickAiImages(maxFiles: number): Promise<AiPickedImages> {
-  return invoke<AiPickedImages>('pick_ai_images', { maxFiles });
+/** 打开系统附件选择框（原生对话框），返回图片或文本类文档。 */
+export async function pickAiAttachments(maxFiles: number): Promise<AiPickedAttachments> {
+  return invoke<AiPickedAttachments>('pick_ai_attachments', { maxFiles });
 }
 
 /** 追加一条会话消息到本地文件（{AI数据目录}/ai/sessions/{模块}/{日期}.jsonl）。 */

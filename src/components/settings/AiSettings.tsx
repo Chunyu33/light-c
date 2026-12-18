@@ -25,6 +25,7 @@ import {
 } from '../../api/ai';
 import { openInFolder, pickFolderDialog } from '../../api/commands';
 import { notifyAiConfigChanged, subscribeAiConfig } from '../ai/aiConfigSignal';
+import { CONTEXT_WINDOW_TIERS, contextWindowLabel } from '../ai/aiHistory';
 import { ConfirmDialog } from '../ConfirmDialog';
 import type { AiProviderPreset, AiPublicConfig } from '../../types/ai';
 
@@ -86,6 +87,7 @@ interface AiBehaviorOptions {
   maxToolRounds: number;
   allowFileRead: boolean;
   allowedFileRoots: string[];
+  contextWindowTokens: number;
 }
 
 export function AiSettings() {
@@ -117,6 +119,7 @@ export function AiSettings() {
   const [allowFileRead, setAllowFileRead] = useState(false);
   const [maxToolRoundsText, setMaxToolRoundsText] = useState('8');
   const [allowedFileRoots, setAllowedFileRoots] = useState<string[]>([]);
+  const [contextWindowTokens, setContextWindowTokens] = useState(0);
   /**
    * 全局选项的即时镜像与写入队列：
    * 失焦提交轮次、点击开关、添加目录可能在同一帧各自读到旧的 React state，
@@ -127,11 +130,13 @@ export function AiSettings() {
     maxToolRounds: 8,
     allowFileRead: false,
     allowedFileRoots: [],
+    contextWindowTokens: 0,
   });
   const savedOptionsRef = useRef<AiBehaviorOptions>({
     maxToolRounds: 8,
     allowFileRead: false,
     allowedFileRoots: [],
+    contextWindowTokens: 0,
   });
   const optionsSaveChainRef = useRef<Promise<void>>(Promise.resolve());
   const pendingOptionSavesRef = useRef(0);
@@ -141,6 +146,7 @@ export function AiSettings() {
     setAllowFileRead(next.allowFileRead);
     setMaxToolRoundsText(String(next.maxToolRounds));
     setAllowedFileRoots(next.allowedFileRoots);
+    setContextWindowTokens(next.contextWindowTokens);
   }, []);
 
   const syncOptionsFromConfig = useCallback(
@@ -149,6 +155,7 @@ export function AiSettings() {
         maxToolRounds: config.maxToolRounds ?? 8,
         allowFileRead: Boolean(config.allowFileRead),
         allowedFileRoots: config.allowedFileRoots ?? [],
+        contextWindowTokens: config.contextWindowTokens ?? 0,
       };
       if (updateSaved) savedOptionsRef.current = next;
       mirrorOptions(next);
@@ -478,6 +485,18 @@ export function AiSettings() {
     return options;
   }, [modelOptions, model]);
 
+  /** 上下文窗口档位：与设置页其它下拉一样复用通用 Select，不直接暴露原生 select。 */
+  const contextWindowOptions = useMemo(
+    () => [
+      { value: '0', label: t('aiAssistant.contextWindowAuto') },
+      ...CONTEXT_WINDOW_TIERS.map((tokens) => ({
+        value: String(tokens),
+        label: contextWindowLabel(tokens),
+      })),
+    ],
+    [t],
+  );
+
   /** 点某一行的「编辑」：先切到它（表单永远编辑当前档案），再展开编辑区。 */
   const handleStartEdit = useCallback(
     async (profileId: string) => {
@@ -537,11 +556,13 @@ export function AiSettings() {
             snapshot.maxToolRounds,
             snapshot.allowFileRead,
             snapshot.allowedFileRoots,
+            snapshot.contextWindowTokens,
           );
           const savedSnapshot: AiBehaviorOptions = {
             maxToolRounds: returned.maxToolRounds ?? snapshot.maxToolRounds,
             allowFileRead: Boolean(returned.allowFileRead),
             allowedFileRoots: returned.allowedFileRoots ?? [],
+            contextWindowTokens: returned.contextWindowTokens ?? 0,
           };
           savedOptionsRef.current = savedSnapshot;
           // 只有当前没有任何更新的本地修改时，才用后端响应回填界面与整份 saved；
@@ -927,25 +948,62 @@ export function AiSettings() {
         </SettingRow>
       </div>
 
-      {/* 对话行为（全局）：文件读取开关默认关闭；工具轮次控制一次提问最多连续查几轮。
-          两项都改动即保存，和上面的数据目录一样不归属某份档案草稿。 */}
+      {/* 对话行为（全局）：先放模型/预算相关的高频配置，再放文件读取权限；
+          这些改动都立即保存，不归属某份档案草稿。 */}
       <div className="glass-block bg-[var(--bg-main)] rounded-2xl p-5 space-y-5">
         <SettingRow
-          title={t('aiAssistant.fileReadEnable')}
-          description={t('aiAssistant.fileReadEnableDesc')}
+          title={t('aiAssistant.maxToolRounds')}
+          description={t('aiAssistant.maxToolRoundsDesc')}
         >
-          <Switch
-            checked={allowFileRead}
-            onChange={(checked) => {
-              queuePersistOptions({
-                ...optionsRef.current,
-                allowFileRead: checked,
-              });
+          <input
+            type="number"
+            min={2}
+            max={20}
+            step={1}
+            value={maxToolRoundsText}
+            aria-label={t('aiAssistant.maxToolRounds')}
+            onChange={(event) => setMaxToolRoundsText(event.target.value)}
+            onBlur={handleCommitToolRounds}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') event.currentTarget.blur();
             }}
-            aria-label={t('aiAssistant.fileReadEnable')}
+            className="w-20 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] px-3 py-2 text-center text-sm text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--brand-green)]"
           />
         </SettingRow>
+        <div className="border-t border-[var(--border-color)] pt-5">
+          <SettingRow
+            title={t('aiAssistant.contextWindow')}
+            description={t('aiAssistant.contextWindowDesc')}
+          >
+            <Select<string>
+              value={String(contextWindowTokens)}
+              options={contextWindowOptions}
+              widthClass="w-44"
+              onChange={(value) => {
+                queuePersistOptions({
+                  ...optionsRef.current,
+                  contextWindowTokens: Number(value) || 0,
+                });
+              }}
+            />
+          </SettingRow>
+        </div>
         <div className="border-t border-[var(--border-color)] pt-5 space-y-3">
+          <SettingRow
+            title={t('aiAssistant.fileReadEnable')}
+            description={t('aiAssistant.fileReadEnableDesc')}
+          >
+            <Switch
+              checked={allowFileRead}
+              onChange={(checked) => {
+                queuePersistOptions({
+                  ...optionsRef.current,
+                  allowFileRead: checked,
+                });
+              }}
+              aria-label={t('aiAssistant.fileReadEnable')}
+            />
+          </SettingRow>
           <SettingRow
             title={t('aiAssistant.fileReadRoots')}
             description={t('aiAssistant.fileReadRootsDesc')}
@@ -981,27 +1039,6 @@ export function AiSettings() {
               ))}
             </div>
           )}
-        </div>
-        <div className="border-t border-[var(--border-color)] pt-5">
-          <SettingRow
-            title={t('aiAssistant.maxToolRounds')}
-            description={t('aiAssistant.maxToolRoundsDesc')}
-          >
-            <input
-              type="number"
-              min={2}
-              max={20}
-              step={1}
-              value={maxToolRoundsText}
-              aria-label={t('aiAssistant.maxToolRounds')}
-              onChange={(event) => setMaxToolRoundsText(event.target.value)}
-              onBlur={handleCommitToolRounds}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') event.currentTarget.blur();
-              }}
-              className="w-20 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] px-3 py-2 text-center text-sm text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--brand-green)]"
-            />
-          </SettingRow>
         </div>
       </div>
 

@@ -57,6 +57,10 @@ pub struct AiProfile {
 pub const DEFAULT_MAX_TOOL_ROUNDS: u32 = 8;
 pub const MIN_TOOL_ROUNDS: u32 = 2;
 pub const MAX_TOOL_ROUNDS: u32 = 20;
+/// 上下文窗口档位（0 表示自动按模型名推断）；与前端 aiHistory.ts 的档位保持一致。
+pub const CONTEXT_WINDOW_TIERS: [u32; 7] = [
+    16_000, 32_000, 64_000, 128_000, 200_000, 256_000, 1_000_000,
+];
 
 fn default_max_tool_rounds() -> u32 {
     DEFAULT_MAX_TOOL_ROUNDS
@@ -86,6 +90,9 @@ pub struct AiStoredConfig {
     /// 用户明确授权给 AI 读取的根目录。默认空：即使总开关打开，没有授权目录也拒绝读取。
     #[serde(default)]
     pub allowed_file_roots: Vec<String>,
+    /// 0 = 自动按模型名推断；非 0 必须是 CONTEXT_WINDOW_TIERS 之一。全局设置。
+    #[serde(default)]
+    pub context_window_tokens: u32,
 }
 
 impl Default for AiStoredConfig {
@@ -97,6 +104,7 @@ impl Default for AiStoredConfig {
             max_tool_rounds: DEFAULT_MAX_TOOL_ROUNDS,
             allow_file_read: false,
             allowed_file_roots: Vec::new(),
+            context_window_tokens: 0,
         }
     }
 }
@@ -153,6 +161,8 @@ pub struct AiPublicConfig {
     pub allow_file_read: bool,
     /// 用户授权的本机文件根目录（默认空，后端逐个路径校验）
     pub allowed_file_roots: Vec<String>,
+    /// 0 = 自动；否则为上下文窗口档位
+    pub context_window_tokens: u32,
 }
 
 /// 解析后的 AI 数据根目录：配置为空时回落到「数据目录/ai」。
@@ -679,6 +689,7 @@ pub fn read_public_config() -> AiPublicConfig {
         max_tool_rounds: stored.max_tool_rounds,
         allow_file_read: stored.allow_file_read,
         allowed_file_roots: stored.allowed_file_roots.clone(),
+        context_window_tokens: stored.context_window_tokens,
     }
 }
 
@@ -750,6 +761,7 @@ pub fn update_options(
     max_tool_rounds: u32,
     allow_file_read: bool,
     allowed_file_roots: Vec<String>,
+    context_window_tokens: u32,
 ) -> Result<AiStoredConfig, String> {
     if !(MIN_TOOL_ROUNDS..=MAX_TOOL_ROUNDS).contains(&max_tool_rounds) {
         return Err(format!(
@@ -757,11 +769,15 @@ pub fn update_options(
             MIN_TOOL_ROUNDS, MAX_TOOL_ROUNDS, max_tool_rounds
         ));
     }
+    if context_window_tokens != 0 && !CONTEXT_WINDOW_TIERS.contains(&context_window_tokens) {
+        return Err(format!("不支持的上下文窗口档位: {}", context_window_tokens));
+    }
     let _guard = lock_config();
     let mut config = read_config();
     config.max_tool_rounds = max_tool_rounds;
     config.allow_file_read = allow_file_read;
     config.allowed_file_roots = normalize_allowed_roots(allowed_file_roots)?;
+    config.context_window_tokens = context_window_tokens;
     save_config(config.clone())?;
     Ok(config)
 }
@@ -974,18 +990,22 @@ mod tests {
         assert_eq!(config.max_tool_rounds, DEFAULT_MAX_TOOL_ROUNDS);
         assert!(!config.allow_file_read, "默认绝不能允许读本机文件");
         assert!(config.allowed_file_roots.is_empty(), "默认没有授权任何读取目录");
+        assert_eq!(config.context_window_tokens, 0, "默认必须是自动档位");
 
         let default = AiStoredConfig::default();
         assert_eq!(default.max_tool_rounds, DEFAULT_MAX_TOOL_ROUNDS);
         assert!(!default.allow_file_read);
         assert!(default.allowed_file_roots.is_empty());
+        assert_eq!(default.context_window_tokens, 0);
     }
 
     /// 轮次越界要在写盘前拒绝，不能把坏值落进配置。
     #[test]
     fn update_options_rejects_out_of_range_rounds() {
-        assert!(update_options(MIN_TOOL_ROUNDS - 1, false, Vec::new()).is_err());
-        assert!(update_options(MAX_TOOL_ROUNDS + 1, false, Vec::new()).is_err());
+        assert!(update_options(MIN_TOOL_ROUNDS - 1, false, Vec::new(), 0).is_err());
+        assert!(update_options(MAX_TOOL_ROUNDS + 1, false, Vec::new(), 0).is_err());
+        assert!(update_options(MIN_TOOL_ROUNDS, false, Vec::new(), 12_345).is_err());
+        assert!(CONTEXT_WINDOW_TIERS.contains(&128_000));
     }
 
     #[test]

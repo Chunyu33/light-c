@@ -29,6 +29,7 @@ import {
 } from '../../api/ai';
 import type { AiSessionMessage } from '../../api/ai';
 import type {
+  AiChatDocument,
   AiChatMessage,
   AiChatProducer,
   AiChatReply,
@@ -52,17 +53,17 @@ import {
   toolsForRound,
 } from './aiToolPolicy';
 import {
-  HISTORY_TOKEN_BUDGET,
-  MAX_TURN_TOOL_OUTPUT_TOKENS,
-  REQUEST_INPUT_TOKEN_BUDGET,
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
   SUMMARY_MAX_CHARS,
   TOOL_SCHEMA_TOKEN_RESERVE,
   buildHistoryWindow,
+  contextTokenBudgetForWindow,
   emptySummaryState,
   estimateOutboundMessages,
   estimateTokens,
   fitToolMessagesForTurn,
   formatHistorySummary,
+  resolveContextWindowTokens,
   type HistorySummaryState,
 } from './aiHistory';
 import { getModuleDataSummary } from './moduleDataRegistry';
@@ -112,6 +113,14 @@ const STREAM_IDLE_MS = 45_000;
 interface AiAssistantProps {
   /** 当前模块 id（App 里的 visibleModuleId）；用于让助手知道"用户现在在哪" */
   activeModuleId: string | null;
+}
+
+/** 当前对话在下一轮请求前的上下文预算占用估算（展示用，真实发送预算以 builtTurn 为准）。 */
+export interface AiContextUsage {
+  usedTokens: number;
+  budgetTokens: number;
+  percent: number;
+  windowTokens: number;
 }
 
 export function AiAssistant({ activeModuleId }: AiAssistantProps) {
@@ -283,6 +292,11 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
     () => (activeProfile ? producerForProfile(activeProfile) : null),
     [activeProfile],
   );
+  /** 自动按模型名推断，或使用设置页的全局手动档位；0 表示自动。 */
+  const contextWindowTokens = useMemo(
+    () => resolveContextWindowTokens(activeProfile?.model ?? '', aiConfig?.contextWindowTokens),
+    [activeProfile?.model, aiConfig?.contextWindowTokens],
+  );
 
   /**
    * 能不能对话：**配好服务商即可**，不再要求必须有密钥。
@@ -318,6 +332,29 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
     [activeProfile, aiConfig, t],
   );
   const currentHistory = historyByModule[activeModuleId ?? ''] ?? [];
+  /**
+   * 输入区旁的上下文占用：只在已有对话时显示，估算的是“现在再发一轮”的基础上下文
+   * （不含用户尚未输入的新问题）。工具声明预留与真实请求同一口径。
+   * 依赖历史/摘要标记/配置变化触发重算，不随流式每个增量重复 run。
+   */
+  const contextUsage = useMemo<AiContextUsage | null>(() => {
+    if (!activeModuleId || currentHistory.length === 0) return null;
+    return estimateBaselineContextUsage(
+      activeModuleId,
+      currentHistory,
+      summaryStateByModuleRef.current[activeModuleId],
+      activeProducer,
+      Boolean(aiConfig?.allowFileRead),
+      contextWindowTokens,
+    );
+  }, [
+    activeModuleId,
+    currentHistory,
+    activeProducer,
+    aiConfig?.allowFileRead,
+    contextWindowTokens,
+    compressedByModule,
+  ]);
 
   /** 写一条消息到该模块的历史（内存）。补齐稳定 id 与 at，并把同一个对象返回给落盘复用。 */
   const pushMessage = useCallback((moduleId: string, message: AiChatMessage) => {
@@ -737,6 +774,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
       historyOverride?: AiChatMessage[],
       // 从"用户自己展开看到的那一行"发起的提问：数据就在问句里，本轮不查数据（见 aiAsk.ts）
       skipLookup = false,
+      documents: AiChatDocument[] = [],
     ) => {
       if (sendingRef.current) return;
       sendingRef.current = true;
@@ -751,6 +789,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
       const sessionId = getSessionId(moduleId);
       const producer = activeProducer;
       const allowFileRead = Boolean(aiConfig?.allowFileRead);
+      const windowTokens = contextWindowTokens;
       const streamId = `s${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       setIsSending(true);
       setErrorMessage('');
@@ -791,6 +830,8 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
           allowFileRead,
           tools.length > 0,
           forcedAnswerPrompt,
+          windowTokens,
+          documents,
         );
         if (builtTurn.overBudget) {
           if (activeModuleIdRef.current === moduleId) setErrorMessage(t('contextTooLong'));
@@ -803,6 +844,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
           role: 'user' as const,
           content: text,
           images: images.map((image) => ({ mediaType: image.mediaType, dataBase64: image.base64 })),
+          documents: documents.length > 0 ? documents : undefined,
         });
         pushMessage(moduleId, userMessage);
         // 等用户消息落盘后再发模型请求：失败重试时磁盘顺序始终是「用户在前、助手在后」。
@@ -986,6 +1028,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
       activeModuleId,
       activeProducer,
       aiConfig,
+      contextWindowTokens,
       discardStreamingBuffer,
       ensureModuleLoaded,
       flushStreamingBuffer,
@@ -1031,10 +1074,11 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
           previewUrl: `data:${image.mediaType};base64,${image.dataBase64}`,
         }));
         const retryText = stripLegacyImagePlaceholder(target.content, target.images?.length ?? 0);
+        const retryDocuments = target.documents ?? [];
         // handleSend 自己会置发送态；先放掉这里的临时占用，避免被防并发逻辑挡住。
         sendingRef.current = false;
         setIsSending(false);
-        void handleSend(retryText, retryImages, truncated, skipLookup);
+        void handleSend(retryText, retryImages, truncated, skipLookup, retryDocuments);
       } catch (error) {
         sendingRef.current = false;
         setIsSending(false);
@@ -1243,11 +1287,14 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
           onRetryLast={handleRetryLast}
           moduleName={moduleName}
           contextCompressed={Boolean(compressedByModule[activeModuleId ?? ''])}
+          contextUsage={contextUsage}
           modelOptions={activeProfile?.models ?? []}
           activeModel={activeProfile?.model ?? ''}
           canChat={canChat}
           onSwitchModel={handleSwitchModel}
-          onSend={(text, attached) => void handleSend(text, attached)}
+          onSend={(text, attached, attachedDocuments) =>
+            void handleSend(text, attached, undefined, false, attachedDocuments)
+          }
           onCollapse={handleToggle}
           onClear={handleClearRequest}
           hasEarlier={(hasEarlierByModule[activeModuleId ?? ''] ?? false) && currentHistory.length > 0}
@@ -1332,7 +1379,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
  *   system 提示 + 滚动摘要数据块（如有）+ 预算内最近若干整轮 + 本次提问。
  *
  * 预算口径是「整次请求」而不是只裁旧历史：system、模块摘要、滚动摘要、工具声明预留、
- * 当前提问和保留历史全部计入 24K 输入预算；若仍超，再缩历史并重新折叠摘要。
+ * 当前提问和保留历史全部计入当前窗口档位的输入预算；若仍超，再缩历史并重新折叠摘要。
  * 返回的 `rawTurn` 保留原始消息角色与 localToolOutput 标记，后续工具轮必须继续走
  * `normalizeOutboundMessages`，不能手拼请求消息。
  */
@@ -1347,6 +1394,8 @@ export function buildTurnMessages(
   fileReadEnabled = false,
   toolsDeclared = false,
   forcedAnswerPrompt = '',
+  contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS,
+  documents: AiChatDocument[] = [],
 ): {
   messages: AiChatMessage[];
   rawTurn: AiChatMessage[];
@@ -1355,6 +1404,10 @@ export function buildTurnMessages(
   remainingToolTokens: number;
   overBudget: boolean;
 } {
+  const tokenBudget = contextTokenBudgetForWindow(contextWindowTokens);
+  const inputBudget = tokenBudget.inputTokens;
+  const maxHistoryBudget = tokenBudget.historyTokens;
+  const maxToolOutputBudget = tokenBudget.toolOutputTokens;
   const dataSummary = getModuleDataSummary(moduleId);
   const systemText = buildSystemPrompt(
     moduleId,
@@ -1370,21 +1423,22 @@ export function buildTurnMessages(
       images.length > 0
         ? images.map((image) => ({ mediaType: image.mediaType, dataBase64: image.base64 }))
         : undefined,
+    documents: documents.length > 0 ? documents : undefined,
   };
   const toolReserve = toolsDeclared ? TOOL_SCHEMA_TOKEN_RESERVE : 0;
   const summaryReserve = SUMMARY_MAX_CHARS + 512;
   // 强制作答提示可能只在最后一轮/预算耗尽时才追加，但必须从一开始就从工具预算里扣掉，
-  // 否则工具副本刚好用满总预算时，这条提示会把最后一轮推过 24K。额外留 8 token 给消息间换行。
+  // 否则工具副本刚好用满总预算时，这条提示会把最后一轮推过输入预算。额外留 8 token 给消息间换行。
   const forcedAnswerReserve = forcedAnswerPrompt
     ? estimateRequestMessageTokens({ role: 'user', content: forcedAnswerPrompt }, activeProducer) + 8
     : 0;
   const fixedTokens =
     estimateTokens(systemText) + estimateRequestMessageTokens(currentUser, activeProducer);
   let historyBudget = Math.min(
-    HISTORY_TOKEN_BUDGET,
+    maxHistoryBudget,
     Math.max(
       0,
-      REQUEST_INPUT_TOKEN_BUDGET - toolReserve - summaryReserve - fixedTokens - forcedAnswerReserve,
+      inputBudget - toolReserve - summaryReserve - fixedTokens - forcedAnswerReserve,
     ),
   );
   let window = buildHistoryWindow(history, previousSummary, {
@@ -1406,13 +1460,13 @@ export function buildTurnMessages(
   for (
     let attempt = 0;
     attempt < 8 &&
-    totalTokens + forcedAnswerReserve > REQUEST_INPUT_TOKEN_BUDGET &&
+    totalTokens + forcedAnswerReserve > inputBudget &&
     historyBudget > 0;
     attempt += 1
   ) {
     historyBudget = Math.max(
       0,
-      historyBudget - (totalTokens + forcedAnswerReserve - REQUEST_INPUT_TOKEN_BUDGET) - 64,
+      historyBudget - (totalTokens + forcedAnswerReserve - inputBudget) - 64,
     );
     window = buildHistoryWindow(history, previousSummary, {
       budgetTokens: historyBudget,
@@ -1428,7 +1482,7 @@ export function buildTurnMessages(
     messages = [systemMessage, ...normalizeOutboundMessages(rawTurn, activeProducer)];
     totalTokens = estimateOutboundMessages(messages) + toolReserve;
   }
-  const overBudget = totalTokens + forcedAnswerReserve > REQUEST_INPUT_TOKEN_BUDGET;
+  const overBudget = totalTokens + forcedAnswerReserve > inputBudget;
   return {
     messages,
     rawTurn,
@@ -1439,11 +1493,58 @@ export function buildTurnMessages(
       : Math.max(
           0,
           Math.min(
-            MAX_TURN_TOOL_OUTPUT_TOKENS,
-            REQUEST_INPUT_TOKEN_BUDGET - totalTokens - forcedAnswerReserve,
+            maxToolOutputBudget,
+            inputBudget - totalTokens - forcedAnswerReserve,
           ),
         ),
     overBudget,
+  };
+}
+
+/**
+ * 估算“当前对话不再输入新内容时”的上下文占用，用于输入区旁的容量提示。
+ * 只做展示，不提交新的摘要状态、不消耗预算；百分比封顶 100（超预算由发送时明确报错）。
+ */
+export function estimateBaselineContextUsage(
+  moduleId: string,
+  history: AiChatMessage[],
+  previousSummary: HistorySummaryState | undefined,
+  activeProducer: AiChatProducer | null,
+  fileReadEnabled = false,
+  contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS,
+): AiContextUsage {
+  const tokenBudget = contextTokenBudgetForWindow(contextWindowTokens);
+  const toolPolicy = buildToolPolicy({
+    actions: getModuleActions(moduleId),
+    history,
+    userText: '',
+    fileReadEnabled,
+  });
+  const toolsDeclared = toolPolicy.declared.length > 0;
+  const built = buildTurnMessages(
+    history,
+    '',
+    [],
+    moduleId,
+    activeProducer,
+    previousSummary,
+    false,
+    fileReadEnabled,
+    toolsDeclared,
+    '',
+    contextWindowTokens,
+  );
+  const usedTokens =
+    estimateOutboundMessages(built.messages) +
+    (toolsDeclared ? TOOL_SCHEMA_TOKEN_RESERVE : 0);
+  return {
+    usedTokens,
+    budgetTokens: tokenBudget.inputTokens,
+    windowTokens: tokenBudget.windowTokens,
+    percent: Math.min(
+      100,
+      Math.round((usedTokens / tokenBudget.inputTokens) * 100),
+    ),
   };
 }
 
@@ -1482,6 +1583,7 @@ async function persistUserTurn(
       role: 'user',
       content: userMessage.content,
       images: names,
+      documents: userMessage.documents ?? [],
       at: userMessage.at ?? Date.now(),
     });
   } catch (error) {
@@ -1580,6 +1682,7 @@ async function restoreMessages(stored: AiSessionMessage[]): Promise<AiChatMessag
         reasoningContent: item.reasoningContent,
         localToolOutput: item.localToolOutput,
         producedBy: item.producedBy,
+        documents: item.documents,
       };
       const names = item.images ?? [];
       if (names.length === 0) {

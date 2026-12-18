@@ -6,6 +6,9 @@ import { describe, expect, it } from 'vitest';
 import {
   buildHistoryWindow,
   capToolOutput,
+  contextTokenBudgetForWindow,
+  CONTEXT_WINDOW_TIERS,
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
   emptySummaryState,
   estimateMessageTokens,
   estimateTokens,
@@ -14,7 +17,10 @@ import {
   HISTORY_SUMMARY_END,
   HISTORY_SUMMARY_START,
   HISTORY_TOKEN_BUDGET,
+  inferContextWindowTokens,
   MAX_TOOL_OUTPUT_CHARS,
+  REQUEST_INPUT_TOKEN_BUDGET,
+  resolveContextWindowTokens,
   SUMMARY_MAX_CHARS,
   truncateToTokenBudget,
 } from './aiHistory';
@@ -70,6 +76,53 @@ describe('estimateTokens / estimateMessageTokens', () => {
     expect(estimateMessageTokens(withReasoning)).toBe(
       estimateMessageTokens(plain) + 2000,
     );
+  });
+});
+
+describe('上下文窗口档位与自动推断', () => {
+  it('32K 档与现有默认预算完全一致', () => {
+    const budget = contextTokenBudgetForWindow(32_000);
+    expect(budget.inputTokens).toBe(REQUEST_INPUT_TOKEN_BUDGET);
+    expect(budget.historyTokens).toBe(HISTORY_TOKEN_BUDGET);
+    expect(budget.toolOutputTokens).toBe(8000);
+    expect(DEFAULT_CONTEXT_WINDOW_TOKENS).toBe(32_000);
+    expect(CONTEXT_WINDOW_TIERS).toContain(32_000);
+  });
+
+  it('更大档位按比例放宽输入/历史/工具预算，并保留绝对上限', () => {
+    expect(contextTokenBudgetForWindow(16_000)).toMatchObject({
+      inputTokens: 12_000,
+      historyTokens: 3000,
+      toolOutputTokens: 4000,
+    });
+    expect(contextTokenBudgetForWindow(64_000)).toMatchObject({
+      inputTokens: 48_000,
+      historyTokens: 12_000,
+      toolOutputTokens: 12_000,
+    });
+    expect(contextTokenBudgetForWindow(128_000)).toMatchObject({
+      inputTokens: 96_000,
+      historyTokens: 24_000,
+      toolOutputTokens: 12_000,
+    });
+    expect(contextTokenBudgetForWindow(1_000_000)).toMatchObject({
+      inputTokens: 750_000,
+      historyTokens: 24_000,
+      toolOutputTokens: 12_000,
+    });
+  });
+
+  it('按模型名保守推断，未知/本地模型回默认 32K，手动档位优先', () => {
+    expect(inferContextWindowTokens('claude-sonnet-4')).toBe(200_000);
+    expect(inferContextWindowTokens('gemini-2.5-pro')).toBe(1_000_000);
+    expect(inferContextWindowTokens('gpt-4.1')).toBe(1_000_000);
+    expect(inferContextWindowTokens('deepseek-flash')).toBe(128_000);
+    expect(inferContextWindowTokens('gpt-4o-mini')).toBe(128_000);
+    expect(inferContextWindowTokens('qwen3:32b')).toBe(32_000);
+    expect(inferContextWindowTokens('llama3.1:8b')).toBe(32_000);
+    expect(resolveContextWindowTokens('deepseek-flash', 64_000)).toBe(64_000);
+    expect(resolveContextWindowTokens('deepseek-flash', 0)).toBe(128_000);
+    expect(resolveContextWindowTokens('deepseek-flash', 12_345)).toBe(128_000);
   });
 });
 

@@ -81,6 +81,16 @@ pub fn read_attachment(name: &str) -> Result<String, String> {
 
 /// 原生选图对话框接受的扩展名（传给 dialog 插件的过滤器）。
 pub const PICK_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "gif"];
+/// 原生附件对话框接受的文本类文档扩展名。复杂二进制文档（PDF/Office）不在这里，
+/// 避免为了直接附件再引入文档解析依赖；它们仍可通过本机文件只读工具了解元信息。
+pub const PICK_DOCUMENT_EXTENSIONS: &[&str] = &[
+    "txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "xml", "yaml", "yml", "toml", "ini",
+    "log", "html", "htm", "cfg", "conf", "rs", "ts", "tsx", "js", "jsx", "py", "java", "c", "h",
+    "cpp", "go", "cs", "sql", "sh", "bat", "ps1",
+];
+/// 单篇文档随消息附带的最大字符数；过长只附前一部分并明确告知。
+const MAX_DOCUMENT_CHARS: usize = 8000;
+const MAX_DOCUMENT_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// 单张原图上限，与前端 `imageAttach.ts` 的 `MAX_SOURCE_BYTES` 保持一致。
 const MAX_SOURCE_BYTES: u64 = 20 * 1024 * 1024;
@@ -120,6 +130,48 @@ pub fn read_picked_image(path: &Path) -> Result<(String, String), String> {
     let bytes = fs::read(path)
         .map_err(|error| format!("读取图片失败 {}: {}", path.display(), error))?;
     Ok((media_type.to_string(), format!("data:{};base64,{}", media_type, base64_encode(&bytes))))
+}
+
+fn is_document_extension(extension: &str) -> bool {
+    PICK_DOCUMENT_EXTENSIONS.contains(&extension)
+}
+
+fn truncate_document_text(text: String) -> (String, bool) {
+    if text.chars().count() <= MAX_DOCUMENT_CHARS {
+        return (text, false);
+    }
+    let prefix: String = text.chars().take(MAX_DOCUMENT_CHARS).collect();
+    (
+        format!(
+            "{}\n\n（文档内容过长，仅附带前 {} 字）",
+            prefix, MAX_DOCUMENT_CHARS
+        ),
+        true,
+    )
+}
+
+/// 读取用户通过原生对话框选中的文本类文档，返回 (文本, 是否截断)。
+/// 复用本机文件工具的解码能力（UTF-8 / UTF-16 BOM / GBK）；不支持 PDF/Office 等二进制格式。
+pub fn read_picked_document(path: &Path) -> Result<(String, bool), String> {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !is_document_extension(&extension) {
+        return Err("暂不支持该文档类型（目前支持 TXT、Markdown、CSV、JSON、代码等文本类文档）".to_string());
+    }
+    let metadata = fs::metadata(path)
+        .map_err(|error| format!("读取文档失败 {}: {}", path.display(), error))?;
+    if metadata.len() > MAX_DOCUMENT_SOURCE_BYTES {
+        return Err("文档太大，超过可读取的上限（2 MB）".to_string());
+    }
+    let bytes = fs::read(path)
+        .map_err(|error| format!("读取文档失败 {}: {}", path.display(), error))?;
+    let Some(text) = crate::ai::file_tools::decode_text(&bytes) else {
+        return Err("该文档不是可读取的文本格式，无法作为附件发送".to_string());
+    };
+    Ok(truncate_document_text(text))
 }
 
 // --- 极小的 base64：只为附件服务，不引依赖 ---
@@ -210,5 +262,25 @@ mod tests {
             let encoded = base64_encode(raw);
             assert_eq!(base64_decode(&encoded).unwrap(), raw, "编码 {}", encoded);
         }
+    }
+
+    #[test]
+    fn document_extensions_are_limited_to_text_like_types() {
+        assert!(is_document_extension("md"));
+        assert!(is_document_extension("csv"));
+        assert!(!is_document_extension("pdf"));
+        assert!(!is_document_extension("docx"));
+        assert!(!is_document_extension("exe"));
+    }
+
+    #[test]
+    fn long_document_text_is_truncated_with_notice() {
+        let (short, truncated) = truncate_document_text("hello".to_string());
+        assert_eq!(short, "hello");
+        assert!(!truncated);
+        let (long, truncated) = truncate_document_text("字".repeat(MAX_DOCUMENT_CHARS + 10));
+        assert!(truncated);
+        assert!(long.starts_with(&"字".repeat(MAX_DOCUMENT_CHARS)));
+        assert!(long.contains("仅附带前 8000 字"));
     }
 }

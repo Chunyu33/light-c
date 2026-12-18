@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { describe, expect, it } from 'vitest';
-import { buildTurnMessages } from './AiAssistant';
+import { buildTurnMessages, estimateBaselineContextUsage } from './AiAssistant';
 import {
   estimateOutboundMessages,
   REQUEST_INPUT_TOKEN_BUDGET,
@@ -105,5 +105,63 @@ describe('buildTurnMessages：整次请求预算是硬上限', () => {
     const toolMessage = built.messages.find((item) => item.content.includes('工具结果过长'));
     expect(toolMessage?.role).toBe('user');
     expect(toolMessage?.content.length).toBeLessThan(9_000);
+  });
+});
+
+describe('estimateBaselineContextUsage：输入区容量提示', () => {
+  it('有历史时按与真实请求相同的预算口径估算，百分比在 0–100 之间', () => {
+    const history: AiChatMessage[] = [
+      message('user', '这个目录里是什么？', 1),
+      message('assistant', '这里主要是一些日志缓存。', 2),
+    ];
+    const usage = estimateBaselineContextUsage('junk-clean', history, undefined, producer, false);
+    expect(usage.budgetTokens).toBe(REQUEST_INPUT_TOKEN_BUDGET);
+    expect(usage.windowTokens).toBe(32_000);
+    expect(usage.usedTokens).toBeGreaterThan(0);
+    expect(usage.usedTokens).toBeLessThanOrEqual(REQUEST_INPUT_TOKEN_BUDGET);
+    expect(usage.percent).toBeGreaterThan(0);
+    expect(usage.percent).toBeLessThanOrEqual(100);
+  });
+
+  it('空历史也返回系统提示与工具预留的基础占用，不产生负百分比', () => {
+    const usage = estimateBaselineContextUsage('junk-clean', [], undefined, producer, false);
+    expect(usage.usedTokens).toBeGreaterThan(0);
+    expect(usage.percent).toBeGreaterThanOrEqual(0);
+    expect(usage.percent).toBeLessThanOrEqual(100);
+  });
+
+  it('窗口档位会同时驱动真实请求预算与容量环的分母', () => {
+    const history: AiChatMessage[] = [
+      message('user', '这个目录是什么？', 1),
+      message('assistant', '是日志目录。', 2),
+    ];
+    const usage = estimateBaselineContextUsage(
+      'junk-clean',
+      history,
+      undefined,
+      producer,
+      false,
+      64_000,
+    );
+    expect(usage.budgetTokens).toBe(48_000);
+    expect(usage.windowTokens).toBe(64_000);
+
+    const built = buildTurnMessages(
+      [],
+      '问'.repeat(30_000),
+      [],
+      'junk-clean',
+      producer,
+      undefined,
+      false,
+      false,
+      true,
+      '',
+      128_000,
+    );
+    expect(built.overBudget).toBe(false);
+    const total = estimateOutboundMessages(built.messages) + TOOL_SCHEMA_TOKEN_RESERVE;
+    expect(total).toBeGreaterThan(REQUEST_INPUT_TOKEN_BUDGET);
+    expect(total).toBeLessThanOrEqual(96_000);
   });
 });

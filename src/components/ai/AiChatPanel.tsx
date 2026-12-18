@@ -10,13 +10,13 @@ import { useEffect, useMemo, useRef, useState, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
-import { AlertCircle, Check, Copy, Droplet, Eraser, History, ImagePlus, Loader2, Minus, RefreshCw, Send, User, X } from 'lucide-react';
+import { AlertCircle, Check, Copy, Droplet, Eraser, FileText, History, Loader2, Minus, Plus, RefreshCw, Send, User, X } from 'lucide-react';
 import { useTheme } from '../../contexts';
 import { Select } from '../ui/Select';
 import { ConfirmDialog } from '../ConfirmDialog';
 import i18n from '../../i18n';
-import type { AiChatMessage } from '../../types/ai';
-import { pickAiImages, type AiPickedImage } from '../../api/ai';
+import type { AiChatDocument, AiChatMessage } from '../../types/ai';
+import { pickAiAttachments, type AiPickedAttachment } from '../../api/ai';
 import { AiDeleteRequestCard, type AiDeleteRequestItem } from './AiDeleteRequestCard';
 import { AiDeleteResultCard } from './AiDeleteResultCard';
 import { AiMarkIcon } from './AiMarkIcon';
@@ -26,6 +26,7 @@ import { renderMarkdown } from './renderMarkdown';
 import { usePanelSize } from './usePanelSize';
 import { PANEL_OPACITY_MAX, PANEL_OPACITY_MIN, usePanelOpacity } from './usePanelOpacity';
 import { formatSize } from '../../utils/format';
+import { contextWindowLabel } from './aiHistory';
 
 /**
  * 消息所属日期的显示文案（跨天加载后的日期分隔线用）。
@@ -45,11 +46,21 @@ function formatDayLabel(at: number | undefined): string {
   }).format(date);
 }
 
+/** 输入区容量提示的紧凑数字：只做展示，不追求精确单位换算。 */
+function formatTokenCount(tokens: number): string {
+  if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}K`;
+  return String(Math.round(tokens));
+}
+
+const CONTEXT_RING_RADIUS = 6;
+const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * CONTEXT_RING_RADIUS;
+
 /**
  * 把原生选图读回的 data URL 还原成 File。
  * 复用与粘贴/拖入完全相同的压缩流程（`compressImage` 只认 File）。
  */
-async function pickedImageToFile(image: AiPickedImage): Promise<File> {
+async function pickedImageToFile(image: AiPickedAttachment): Promise<File> {
+  if (!image.dataUrl || !image.mediaType) throw new Error('图片附件数据不完整');
   const blob = await fetch(image.dataUrl).then((response) => response.blob());
   return new File([blob], image.name, { type: image.mediaType });
 }
@@ -117,6 +128,20 @@ const ChatMessageBody = memo(function ChatMessageBody({
             ))}
           </div>
         ) : null}
+        {isUser && message.documents && message.documents.length > 0 ? (
+          <div className="mb-1.5 flex flex-wrap gap-1.5">
+            {message.documents.map((document, documentIndex) => (
+              <span
+                key={`${document.name}-${documentIndex}`}
+                title={document.truncated ? `${document.name}（内容过长，仅附前一部分）` : document.name}
+                className="inline-flex max-w-[14em] items-center gap-1 rounded-lg bg-black/10 px-2 py-1 text-[0.7rem] leading-none text-white/90"
+              >
+                <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">{document.name}</span>
+              </span>
+            ))}
+          </div>
+        ) : null}
         {rendered}
       </div>
     </div>
@@ -143,8 +168,15 @@ interface AiChatPanelProps {
   errorMessage: string;
   /** 当前模块显示名，只用于标题，让用户知道在跟"哪个模块的助手"说话 */
   moduleName: string;
-  /** 当前会话历史是否已被滚动摘要压缩过（顶部低干扰标记用） */
+  /** 当前会话历史是否已被滚动摘要压缩过（聊天流内的低干扰提示用） */
   contextCompressed: boolean;
+  /** 当前对话的上下文预算占用估算；未开始对话时为 null */
+  contextUsage: {
+    usedTokens: number;
+    budgetTokens: number;
+    percent: number;
+    windowTokens: number;
+  } | null;
   /** 当前档案可选的模型，用于输入框旁的就地切换 */
   modelOptions: string[];
   activeModel: string;
@@ -152,7 +184,7 @@ interface AiChatPanelProps {
   /** 是否已配置密钥。没配置时不允许输入，也不允许发送 —— 否则用户白打一串再吃一个报错 */
   canChat: boolean;
   /** images 为空时就是纯文字发送 */
-  onSend: (text: string, images: AttachedImage[]) => void;
+  onSend: (text: string, images: AttachedImage[], documents: AiChatDocument[]) => void;
   onCollapse: () => void;
   /** 点「清空」：只负责**弹出二次确认**，不直接清 */
   onClear: () => void;
@@ -180,6 +212,7 @@ export function AiChatPanel({
   onRetryLast,
   moduleName,
   contextCompressed,
+  contextUsage,
   modelOptions,
   activeModel,
   onSwitchModel,
@@ -218,6 +251,8 @@ export function AiChatPanel({
   }, [draft]);
   /** 待发送的图片（已压缩）。发出去即清空 —— 图片不进会话历史。 */
   const [attachments, setAttachments] = useState<AttachedImage[]>([]);
+  /** 待发送的文本类文档（已由后端解码并截断）。随手发送时一起清空。 */
+  const [documents, setDocuments] = useState<AiChatDocument[]>([]);
   /** 附件相关的提示（压缩失败、超出张数等），显示在输入区左下角 */
   const [attachError, setAttachError] = useState('');
   /** 正在放大预览的图片（data URL）；为空表示没有预览 */
@@ -228,7 +263,7 @@ export function AiChatPanel({
 
   const handleAddImages = async (files: File[]) => {
     if (files.length === 0) return;
-    const room = MAX_ATTACHMENTS - attachments.length;
+    const room = MAX_ATTACHMENTS - attachments.length - documents.length;
     if (room <= 0) {
       setAttachError(t('attachTooMany', { count: MAX_ATTACHMENTS }));
       return;
@@ -252,25 +287,44 @@ export function AiChatPanel({
   };
 
   /**
-   * 原生选图：WebView2 的 `<input type="file">` 在部分运行环境（如管理员提权）下
-   * 点击不弹系统选择框，改走 Tauri 原生对话框；后端按剩余张数读回 data URL，
-   * 这里还原成 File 后复用与粘贴相同的压缩/上限逻辑。
+   * 原生选附件：WebView2 的 `<input type="file">` 在部分运行环境（如管理员提权）下
+   * 点击不弹系统选择框，改走 Tauri 原生对话框；图片还原成 File 后复用压缩逻辑，
+   * 文本类文档直接收下后端解码好的内容；两类共享同一个附件数量上限。
    */
-  const handlePickImages = async () => {
-    const room = MAX_ATTACHMENTS - attachments.length;
+  const handlePickAttachments = async () => {
+    const room = MAX_ATTACHMENTS - attachments.length - documents.length;
     if (room <= 0) {
       setAttachError(t('attachTooMany', { count: MAX_ATTACHMENTS }));
       return;
     }
     try {
-      const picked = await pickAiImages(room);
+      const picked = await pickAiAttachments(room);
       if (picked.total === 0) return;
-      const files = await Promise.all(picked.items.map(pickedImageToFile));
-      await handleAddImages(files);
-      // handleAddImages 成功时会清掉旧错误；选超了要在它之后再提示，否则会被清空
-      if (picked.total > picked.items.length) {
-        setAttachError(t('attachTooMany', { count: MAX_ATTACHMENTS }));
+      const nextImages: AttachedImage[] = [];
+      const nextDocuments: AiChatDocument[] = [];
+      let failure = '';
+      for (const item of picked.items) {
+        if (item.kind === 'image') {
+          try {
+            nextImages.push(await compressImage(await pickedImageToFile(item)));
+          } catch (error) {
+            failure ||= error instanceof Error ? error.message : String(error);
+          }
+        } else if (item.text !== undefined) {
+          nextDocuments.push({
+            name: item.name,
+            text: item.text,
+            truncated: item.truncated === true,
+          });
+        }
       }
+      if (nextImages.length > 0) setAttachments((previous) => [...previous, ...nextImages]);
+      if (nextDocuments.length > 0) setDocuments((previous) => [...previous, ...nextDocuments]);
+      if (picked.total > picked.items.length) {
+        failure ||= t('attachTooMany', { count: MAX_ATTACHMENTS });
+      }
+      if (failure) setAttachError(failure);
+      else setAttachError('');
     } catch (error) {
       setAttachError(error instanceof Error ? error.message : String(error));
     }
@@ -334,17 +388,32 @@ export function AiChatPanel({
 
   const handleSubmit = () => {
     const text = draft.trim();
-    // 只有图片没有文字也允许发送：用户常常是截个图问"这些能删吗"
-    if ((!text && attachments.length === 0) || isSending || !canChat) return;
+    // 只带附件、没有文字也允许发送（截图或文档本身就是问题材料）。
+    if ((!text && attachments.length === 0 && documents.length === 0) || isSending || !canChat) return;
     // 用户主动发了消息：无论刚才翻到哪儿都回到跟随状态，否则自己的消息会落在视口外
     stickToBottomRef.current = true;
-    onSend(text, attachments);
+    onSend(text, attachments, documents);
     setDraft('');
     setAttachments([]);
+    setDocuments([]);
     setAttachError('');
   };
 
   const visibleMessages = messages.filter((message) => message.role !== 'system');
+  const contextUsageTitle = contextUsage
+    ? t('contextUsageHint', {
+        used: formatTokenCount(contextUsage.usedTokens),
+        budget: formatTokenCount(contextUsage.budgetTokens),
+        percent: contextUsage.percent,
+        window: contextWindowLabel(contextUsage.windowTokens),
+      })
+    : '';
+  const contextRingColor =
+    (contextUsage?.percent ?? 0) >= 90
+      ? 'var(--color-danger)'
+      : (contextUsage?.percent ?? 0) >= 70
+        ? 'var(--color-warning)'
+        : 'var(--brand-green)';
 
   // 尺寸可拖拽调整并持久化；未调整时用 CSS 里的 em + 视口计算值
   const { sizeStyle, hasCustomSize, startResize, resetSize } = usePanelSize();
@@ -423,15 +492,6 @@ export function AiChatPanel({
           {t('panelTitle')}
           {moduleName ? <span className="text-[var(--text-muted)]"> · {moduleName}</span> : null}
         </span>
-        {/* 上下文已压缩的标记：低调常驻，不抢标题和按钮的注意力；悬停才解释含义 */}
-        {contextCompressed ? (
-          <span
-            title={t('contextCompressedHint')}
-            className="shrink-0 cursor-default whitespace-nowrap text-[0.71rem] leading-none text-[var(--text-faint)]"
-          >
-            {t('contextCompressed')}
-          </span>
-        ) : null}
         {/* 面板背景不透明度：只在液态玻璃下有可调空间，普通模式是实底所以不显示。
             拖动即时生效，双击恢复主题默认（和左上角缩放手柄同一套交互习惯）。 */}
         {glass ? (
@@ -490,6 +550,17 @@ export function AiChatPanel({
             )}
             {isLoadingEarlier ? t('history.loadingEarlier') : t('history.loadEarlier')}
           </button>
+        ) : null}
+        {/* 压缩提示放在聊天流内部：很小的字号、最淡的文字、居中，不抢标题栏与操作按钮。 */}
+        {contextCompressed && visibleMessages.length > 0 ? (
+          <div
+            title={t('contextCompressedHint')}
+            className="flex select-none items-center justify-center gap-2 py-0.5 text-[0.68rem] leading-none text-[var(--text-faint)] opacity-80"
+          >
+            <span aria-hidden="true" className="h-px w-4 bg-[var(--border-color)] opacity-60" />
+            <span>{t('contextCompressed')}</span>
+            <span aria-hidden="true" className="h-px w-4 bg-[var(--border-color)] opacity-60" />
+          </div>
         ) : null}
         {visibleMessages.length === 0 ? (
           <p className="text-sm leading-relaxed text-[var(--text-muted)]">{t('emptyHint')}</p>
@@ -661,6 +732,30 @@ export function AiChatPanel({
             ))}
           </div>
         ) : null}
+        {/* 已附加的文本类文档：只显示文件名；完整文本已由后端解码、随消息发送并落盘。 */}
+        {documents.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {documents.map((document, index) => (
+              <div
+                key={`${document.name}-${index}`}
+                className="group relative flex max-w-[16em] items-center gap-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 py-2 pr-5 text-xs text-[var(--text-secondary)]"
+                title={document.truncated ? `${document.name}（内容过长，仅附前一部分）` : document.name}
+              >
+                <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                <span className="truncate">{document.name}</span>
+                <button
+                  type="button"
+                  onClick={() => setDocuments((previous) => previous.filter((_, i) => i !== index))}
+                  title={t('attachRemoveDocument')}
+                  aria-label={t('attachRemoveDocument')}
+                  className="absolute -right-1 -top-1 rounded-full bg-[var(--bg-elevated)] p-0.5 text-[var(--text-muted)] shadow ring-1 ring-[var(--border-color)] transition-colors hover:text-[var(--color-danger)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
 
         {/* ⚠️ 注释不能写在属性之间（rows={1} 那一带是属性位置，只能放属性）。
             rows 只是初始值：真实高度由上面的 effect 按内容算。
@@ -690,24 +785,60 @@ export function AiChatPanel({
           className="min-h-[3em] max-h-[min(13em,30vh)] w-full resize-none overflow-y-auto bg-transparent px-0.5 text-sm leading-relaxed text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] disabled:cursor-not-allowed disabled:opacity-60"
         />
         <div className="flex items-center justify-between gap-2">
-          {/* 左侧：附件出错优先显示（刚发生的事），否则是未配置指引，都为空时保持安静 */}
-          <span className="min-w-0 truncate text-[0.72rem] text-[var(--text-muted)]">
-            {attachError || (canChat ? '' : t('needConfig'))}
-          </span>
-          <div className="flex shrink-0 items-center gap-1.5">
-            {/* 选图入口。放在左下角，与 ds harness 的位置一致。
-                走 Tauri 原生对话框（见 handlePickImages）：WebView2 的 input[type=file]
-                在提权等环境下不弹选择框，不用 HTML 文件输入。 */}
+          {/* 左侧：加附件入口 + 附件出错/未配置提示（都为空时保持安静） */}
+          <div className="flex min-w-0 items-center gap-1.5">
+            {/* 图片与文本类文档共用原生选择框：WebView2 的 input[type=file]
+                在部分提权环境不弹框，改走 Tauri 原生对话框（见 handlePickAttachments）。 */}
             <button
               type="button"
-              onClick={() => void handlePickImages()}
+              onClick={() => void handlePickAttachments()}
               disabled={!canChat}
-              title={t('attachImage')}
-              aria-label={t('attachImage')}
-              className="rounded-xl border border-[var(--border-color)] p-2 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+              title={t('attachAdd')}
+              aria-label={t('attachAdd')}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-color)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <ImagePlus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5" />
             </button>
+            <span className="min-w-0 truncate text-[0.72rem] text-[var(--text-muted)]">
+              {attachError || (canChat ? '' : t('needConfig'))}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {contextUsage ? (
+              <span
+                title={contextUsageTitle}
+                aria-label={contextUsageTitle}
+                role="img"
+                className="flex shrink-0 cursor-default items-center gap-1 whitespace-nowrap text-[0.68rem] tabular-nums leading-none text-[var(--text-faint)]"
+              >
+                <svg viewBox="0 0 16 16" className="h-4 w-4 -rotate-90" aria-hidden="true">
+                  <circle
+                    cx="8"
+                    cy="8"
+                    r={CONTEXT_RING_RADIUS}
+                    fill="none"
+                    stroke="var(--border-color)"
+                    strokeWidth="1.5"
+                  />
+                  <circle
+                    cx="8"
+                    cy="8"
+                    r={CONTEXT_RING_RADIUS}
+                    fill="none"
+                    stroke={contextRingColor}
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeDasharray={CONTEXT_RING_CIRCUMFERENCE}
+                    strokeDashoffset={
+                      CONTEXT_RING_CIRCUMFERENCE *
+                      (1 - Math.min(100, contextUsage.percent) / 100)
+                    }
+                    className="transition-all duration-500 ease-out"
+                  />
+                </svg>
+                <span>{contextUsage.percent}%</span>
+              </span>
+            ) : null}
             {modelOptions.length > 0 ? (
               <Select<string>
                 value={activeModel}
@@ -727,10 +858,14 @@ export function AiChatPanel({
             <button
               type="button"
               onClick={handleSubmit}
-              disabled={!canChat || isSending || (!draft.trim() && attachments.length === 0)}
+              disabled={
+                !canChat
+                || isSending
+                || (!draft.trim() && attachments.length === 0 && documents.length === 0)
+              }
               title={t('send')}
               aria-label={t('send')}
-              className="shrink-0 rounded-xl bg-[var(--brand-green)] p-2 text-white transition-colors hover:bg-[var(--brand-green-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--brand-green)] text-white transition-colors hover:bg-[var(--brand-green-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
             </button>

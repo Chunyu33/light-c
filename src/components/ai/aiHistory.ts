@@ -22,17 +22,97 @@ import type {
 export const HISTORY_TOKEN_BUDGET = 6000;
 
 /**
- * 整次请求的输入 token 粗估预算。
+ * 默认 32K 档对应的整次请求输入 token 粗估预算。
  * 目标是最保守地兼容 32K 上下文：输入 24K + 输出预留约 4K 仍有安全余量。
  * 它约束 system、数据摘要、滚动摘要、历史、当前提问与累计工具结果的全部输入。
  */
 export const REQUEST_INPUT_TOKEN_BUDGET = 24_000;
 
+/** 模型上下文档位的最小/默认口径。用十进制 K，避免 32768 的换算误差让默认档位偏离现有 24K。 */
+export const DEFAULT_CONTEXT_WINDOW_TOKENS = 32_000;
+/** 设置页允许保存的窗口档位；0 表示“自动按模型名推断”。 */
+export const CONTEXT_WINDOW_TIERS = [
+  16_000,
+  32_000,
+  64_000,
+  128_000,
+  200_000,
+  256_000,
+  1_000_000,
+] as const;
+
+/** 更大窗口下历史与工具结果的绝对上限，避免 1M 窗口一轮请求成本失控。 */
+export const MAX_HISTORY_TOKEN_BUDGET = 24_000;
+export const MAX_TURN_TOOL_OUTPUT_TOKENS = 12_000;
+
+/** 一个上下文窗口档位对应的输入/历史/工具预算。 */
+export interface ContextTokenBudget {
+  windowTokens: number;
+  inputTokens: number;
+  historyTokens: number;
+  toolOutputTokens: number;
+}
+
+/** 保留 25% 窗口给输出；各档位都是 1000 的整数倍，32K 档换算后就是现有 24K。 */
+export function contextTokenBudgetForWindow(windowTokens: number): ContextTokenBudget {
+  const normalized = (CONTEXT_WINDOW_TIERS as readonly number[]).includes(windowTokens)
+    ? windowTokens
+    : DEFAULT_CONTEXT_WINDOW_TOKENS;
+  const inputTokens = Math.floor((normalized * 3) / 4);
+  return {
+    windowTokens: normalized,
+    inputTokens,
+    historyTokens: Math.min(MAX_HISTORY_TOKEN_BUDGET, Math.floor(inputTokens / 4)),
+    toolOutputTokens: Math.min(MAX_TURN_TOOL_OUTPUT_TOKENS, Math.floor(inputTokens / 3)),
+  };
+}
+
+/**
+ * 按模型名做保守的自动档位推断。模型名不能证明真实窗口（尤其本地模型加载参数可改），
+ * 所以未命中一律回 32K，用户可以手动覆盖；不要把它当在线模型能力探测。
+ */
+export function inferContextWindowTokens(model: string): number {
+  const normalized = model.trim().toLowerCase();
+  if (!normalized) return DEFAULT_CONTEXT_WINDOW_TOKENS;
+  if (normalized.includes('gemini') || normalized.includes('gpt-4.1')) return 1_000_000;
+  if (normalized.includes('claude')) return 200_000;
+  if (
+    normalized.includes('deepseek')
+    || normalized.includes('gpt-4o')
+    || normalized.includes('kimi')
+    || normalized.includes('moonshot')
+    || normalized.includes('glm')
+    || normalized.includes('minimax')
+  ) {
+    return 128_000;
+  }
+  if (normalized.includes('qwen')) return 32_000;
+  return DEFAULT_CONTEXT_WINDOW_TOKENS;
+}
+
+/** 手动档位优先；0、空值或非法值回退自动推断。 */
+export function resolveContextWindowTokens(
+  model: string,
+  overrideTokens?: number | null,
+): number {
+  if (
+    typeof overrideTokens === 'number'
+    && overrideTokens > 0
+    && (CONTEXT_WINDOW_TIERS as readonly number[]).includes(overrideTokens)
+  ) {
+    return overrideTokens;
+  }
+  return inferContextWindowTokens(model);
+}
+
+/** 档位显示名：只用于设置页与提示，不参与预算计算。 */
+export function contextWindowLabel(tokens: number): string {
+  if (tokens >= 1_000_000) return `${tokens / 1_000_000}M`;
+  return `${Math.round(tokens / 1000)}K`;
+}
+
 /** 工具声明没有出现在前端估算文本里，按当前最大声明规模预留；宁多勿少。 */
 export const TOOL_SCHEMA_TOKEN_RESERVE = 4096;
-
-/** 单次对话里所有工具结果累计最多占用多少 token（发给模型的副本）。 */
-export const MAX_TURN_TOOL_OUTPUT_TOKENS = 8000;
 
 /** 单条工具结果最多带多少字符进模型上下文（旧历史副本仍保留此硬上限）。 */
 export const MAX_TOOL_OUTPUT_CHARS = 8000;

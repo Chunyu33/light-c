@@ -65,8 +65,14 @@ pub fn set_ai_options(
     max_tool_rounds: u32,
     allow_file_read: bool,
     allowed_file_roots: Vec<String>,
+    context_window_tokens: u32,
 ) -> Result<AiPublicConfig, String> {
-    crate::ai::update_options(max_tool_rounds, allow_file_read, allowed_file_roots)?;
+    crate::ai::update_options(
+        max_tool_rounds,
+        allow_file_read,
+        allowed_file_roots,
+        context_window_tokens,
+    )?;
     Ok(crate::ai::read_public_config())
 }
 
@@ -118,45 +124,57 @@ pub fn read_ai_attachment(name: String) -> Result<String, String> {
     crate::ai::read_attachment(&name)
 }
 
-/// 原生对话框选回的一张图片：前端据此构造 File，再走与粘贴相同的压缩流程。
+/// 原生对话框选回的一项附件：图片带 dataUrl，文本类文档带已解码的 text。
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AiPickedImage {
+pub struct AiPickedAttachment {
     pub name: String,
-    pub media_type: String,
-    pub data_url: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
 }
 
-/// 原生选图结果：`total` 是对话框里选中的总数（可能大于实际读回的 items）。
+/// 原生附件选择结果：`total` 是选中的总数（可能大于实际读回的 items）。
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AiPickedImages {
-    pub items: Vec<AiPickedImage>,
+pub struct AiPickedAttachments {
+    pub items: Vec<AiPickedAttachment>,
     pub total: usize,
 }
 
-/// 打开系统图片选择框，读回最多 `max_files` 张图片（data URL）。
+/// 打开系统附件选择框：图片读成 data URL，文本类文档解码成文本；最多取回 `max_files` 项。
 ///
 /// 为什么不用 `<input type="file">`：WebView2 在部分运行环境（如管理员提权）下
 /// 点击不弹系统选择框，改走 Tauri 原生对话框 + 后端读文件，前端只收结果。
 #[tauri::command]
-pub async fn pick_ai_images(
+pub async fn pick_ai_attachments(
     app: tauri::AppHandle,
     max_files: usize,
-) -> Result<AiPickedImages, String> {
+) -> Result<AiPickedAttachments, String> {
     use tauri_plugin_dialog::DialogExt;
 
     if max_files == 0 {
-        return Ok(AiPickedImages { items: Vec::new(), total: 0 });
+        return Ok(AiPickedAttachments { items: Vec::new(), total: 0 });
     }
+    let extensions: Vec<&str> = crate::ai::PICK_IMAGE_EXTENSIONS
+        .iter()
+        .chain(crate::ai::PICK_DOCUMENT_EXTENSIONS.iter())
+        .copied()
+        .collect();
     let selected = app
         .dialog()
         .file()
-        .set_title("选择图片")
-        .add_filter("图片", crate::ai::PICK_IMAGE_EXTENSIONS)
+        .set_title("选择图片或文本类文档")
+        .add_filter("图片与文本类文档", &extensions)
         .blocking_pick_files();
     let Some(files) = selected else {
-        return Ok(AiPickedImages { items: Vec::new(), total: 0 });
+        return Ok(AiPickedAttachments { items: Vec::new(), total: 0 });
     };
     let total = files.len();
     let mut items = Vec::with_capacity(total.min(max_files));
@@ -167,12 +185,38 @@ pub async fn pick_ai_images(
         let name = path
             .file_name()
             .and_then(|value| value.to_str())
-            .unwrap_or("image")
+            .unwrap_or("attachment")
             .to_string();
-        let (media_type, data_url) = crate::ai::read_picked_image(&path)?;
-        items.push(AiPickedImage { name, media_type, data_url });
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(|value| value.to_ascii_lowercase())
+            .unwrap_or_default();
+        if crate::ai::PICK_IMAGE_EXTENSIONS.contains(&extension.as_str()) {
+            let (media_type, data_url) = crate::ai::read_picked_image(&path)?;
+            items.push(AiPickedAttachment {
+                name,
+                kind: "image".to_string(),
+                media_type: Some(media_type),
+                data_url: Some(data_url),
+                text: None,
+                truncated: None,
+            });
+        } else if crate::ai::PICK_DOCUMENT_EXTENSIONS.contains(&extension.as_str()) {
+            let (text, truncated) = crate::ai::read_picked_document(&path)?;
+            items.push(AiPickedAttachment {
+                name,
+                kind: "document".to_string(),
+                media_type: None,
+                data_url: None,
+                text: Some(text),
+                truncated: Some(truncated),
+            });
+        } else {
+            return Err(format!("暂不支持该附件类型：{}", name));
+        }
     }
-    Ok(AiPickedImages { items, total })
+    Ok(AiPickedAttachments { items, total })
 }
 
 /// 追加一条会话消息。

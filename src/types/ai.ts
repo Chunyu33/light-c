@@ -51,6 +51,8 @@ export interface AiPublicConfig {
   allowFileRead: boolean;
   /** 用户明确授权的本机读取根目录（默认空；为空时即使总开关打开也拒绝读取） */
   allowedFileRoots: string[];
+  /** 上下文窗口档位；0 = 自动按模型名推断，其它值见 aiHistory.ts 的档位表 */
+  contextWindowTokens: number;
 }
 
 /** 产出某条 assistant 消息时的模型身份签名。思维链只在签名完全一致时回传。 */
@@ -151,6 +153,14 @@ export interface AiChatImage {
   dataBase64: string;
 }
 
+/** 随用户消息发送的文本类文档（后端原生选择后已解码并截断）。 */
+export interface AiChatDocument {
+  name: string;
+  text: string;
+  /** 原文档过长、只附带前一部分时为 true */
+  truncated?: boolean;
+}
+
 export interface AiChatMessage {
   /** 稳定标识：重试截断、摘要去重依赖；旧消息可能没有 */
   id?: string;
@@ -158,6 +168,8 @@ export interface AiChatMessage {
   content: string;
   /** 图片附件；为空时按纯文本发送，与加入此功能之前的请求完全一致 */
   images?: AiChatImage[];
+  /** 文本类文档附件；只在用户消息上出现，发给协议前会拼进该条用户内容 */
+  documents?: AiChatDocument[];
   /**
    * 思考模式下这一轮的思维链。**必须原样回传**给服务端 ——
    * 请求带 tools 时，中间那轮 assistant 的 reasoning_content 不回传就直接 400。
