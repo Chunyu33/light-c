@@ -120,6 +120,17 @@ export interface AiStreamDelta {
 }
 
 /**
+ * 思考过程的增量片段，与后端 commands/ai.rs 的 AiStreamReasoning 对应。
+ *
+ * `text` 是**本片段新增的内容**，不是累积全文；调用方自行拼接。
+ * 只用于实时展示，不落盘（落盘的是回复返回的完整 `reasoningContent`）。
+ */
+export interface AiStreamReasoning {
+  streamId: string;
+  text: string;
+}
+
+/**
  * 流活动心跳，与后端 commands/ai.rs 的 AiStreamActivity 对应。
  *
  * 只在没有正文增量到达、但服务端仍在产出数据时发送（思考模式的 reasoning_content、
@@ -129,34 +140,50 @@ export interface AiStreamActivity {
   streamId: string;
 }
 
+/** `listenAiStream` 的回调集合。三个事件各自按 streamId 过滤，互不影响。 */
+export interface AiStreamHandlers {
+  /** 正文增量（必需） */
+  onDelta: (delta: AiStreamDelta) => void;
+  /** 思考过程增量片段（可选） */
+  onReasoning?: (reasoning: AiStreamReasoning) => void;
+  /** 无正文但仍在响应的心跳（可选） */
+  onActivity?: (activity: AiStreamActivity) => void;
+}
+
 /**
- * 监听流式事件。返回取消监听的函数。
- *
- * - `onDelta`：正文增量；
- * - `onActivity`：无正文但仍在响应的活动心跳（可选）。
+ * 监听流式事件。返回取消监听的函数（会把已挂上的事件一起解绑）。
  *
  * 注意：调用方必须在结束（成功或失败）时取消监听 —— 否则一次对话会留下
- * 永久监听器，下次对话的增量就会被累加两遍。两个事件会一起解绑。
+ * 永久监听器，下次对话的增量就会被累加两遍。任一事件监听失败时，
+ * 已挂上的监听会先被解绑再抛出，不留半套监听器。
  */
-export async function listenAiStream(
-  onDelta: (delta: AiStreamDelta) => void,
-  onActivity?: (activity: AiStreamActivity) => void,
-): Promise<() => void> {
-  const unlistenDelta = await listen<AiStreamDelta>('ai-stream-delta', (event) =>
-    onDelta(event.payload),
-  );
-  if (!onActivity) return unlistenDelta;
+export async function listenAiStream(handlers: AiStreamHandlers): Promise<() => void> {
+  const unlisteners: Array<() => void> = [];
   try {
-    const unlistenActivity = await listen<AiStreamActivity>('ai-stream-activity', (event) =>
-      onActivity(event.payload),
+    unlisteners.push(
+      await listen<AiStreamDelta>('ai-stream-delta', (event) => handlers.onDelta(event.payload)),
     );
+    if (handlers.onReasoning) {
+      const onReasoning = handlers.onReasoning;
+      unlisteners.push(
+        await listen<AiStreamReasoning>('ai-stream-reasoning', (event) =>
+          onReasoning(event.payload),
+        ),
+      );
+    }
+    if (handlers.onActivity) {
+      const onActivity = handlers.onActivity;
+      unlisteners.push(
+        await listen<AiStreamActivity>('ai-stream-activity', (event) =>
+          onActivity(event.payload),
+        ),
+      );
+    }
     return () => {
-      unlistenDelta();
-      unlistenActivity();
+      for (const unlisten of unlisteners) unlisten();
     };
   } catch (error) {
-    // 第二个监听没挂上时不能让第一个泄漏；否则一次对话就永久多一个增量监听
-    unlistenDelta();
+    for (const unlisten of unlisteners) unlisten();
     throw error;
   }
 }
@@ -167,6 +194,15 @@ export async function listenAiStream(
  */
 export async function aiChatStream(request: AiChatRequest, streamId: string): Promise<AiChatReply> {
   return invoke<AiChatReply>('ai_chat_stream', { request, streamId });
+}
+
+/**
+ * 请后端停止一个正在进行的流式请求（前端「停止生成」按钮）。
+ *
+ * 幂等：流已经结束时后端直接忽略；本函数只做调用，失败由调用方决定是否记日志。
+ */
+export async function cancelAiStream(streamId: string): Promise<void> {
+  return invoke<void>('cancel_ai_stream', { streamId });
 }
 
 /** 落盘的一条会话消息，与后端 ai/session.rs 的 AiSessionMessage 对应。 */

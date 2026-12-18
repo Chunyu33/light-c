@@ -9,7 +9,7 @@ Older release notes live on the [GitHub Releases page](https://github.com/evanla
 - Long AI conversations are more reliable: earlier content is folded into a summary that survives restarts; a busy day's history can still be loaded in full, and retrying or reopening no longer brings back discarded answers. The compacted-context note now sits quietly in the conversation, the input area shows how much context is in use, and the context window follows the model automatically or can be set to a fixed tier.
 - The AI assistant can now read local files read-only after you add the folders it may access in Settings; credentials and other sensitive files are still refused.
 - AI tool calls are more reliable: fixed occasional "the model does not support streaming" errors and raw tool-call markup showing up in replies; complex questions can take more tool rounds while total content stays bounded, and retrying an image question keeps the image. The "+" button at the bottom left of the chat input can attach images or text documents.
-- In liquid glass mode, the AI chat panel header has an opacity slider (35%–100%, double-click to reset), and the image button now opens the system picture picker.
+- In liquid glass mode, the AI chat panel header has an opacity slider (35%–100%, double-click to reset), and the image button now opens the system picture picker. Thinking models now show their reasoning above the answer (visible only in this session, never saved), and you can stop generation at any time with the button.
 
 ## v2.19.5
 

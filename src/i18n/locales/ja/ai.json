@@ -14,6 +14,8 @@
   "inputPlaceholder": "質問を入力…（Enter で送信、Shift+Enter で改行）",
   "send": "送信",
   "thinking": "考え中…",
+  "stop": "生成を停止",
+  "reasoningTitle": "思考プロセス",
   "askHint": "AI アシスタントに質問",
   "askQuestion": {
     "file": "ファイル「{{target}}」とは何ですか？どのような役割がありますか？削除しても大丈夫ですか、削除するとどのような影響がありますか？",

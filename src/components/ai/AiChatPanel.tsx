@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
-import { AlertCircle, Check, Copy, Droplet, Eraser, FileText, History, Loader2, Minus, Plus, RefreshCw, Send, User, X } from 'lucide-react';
+import { AlertCircle, Check, Copy, Droplet, Eraser, FileText, History, Loader2, Minus, Plus, RefreshCw, Send, Square, User, X } from 'lucide-react';
 import { useTheme } from '../../contexts';
 import { Select } from '../ui/Select';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -20,6 +20,7 @@ import { pickAiAttachments, type AiPickedAttachment } from '../../api/ai';
 import { AiDeleteRequestCard, type AiDeleteRequestItem } from './AiDeleteRequestCard';
 import { AiDeleteResultCard } from './AiDeleteResultCard';
 import { AiMarkIcon } from './AiMarkIcon';
+import { AiReasoningBlock } from './AiReasoningBlock';
 import type { AiDeleteOutcome } from './moduleActionRegistry';
 import { collectImageFiles, compressImage, type AttachedImage } from './imageAttach';
 import { renderMarkdown } from './renderMarkdown';
@@ -74,9 +75,12 @@ async function pickedImageToFile(image: AiPickedAttachment): Promise<File> {
  */
 const ChatMessageBody = memo(function ChatMessageBody({
   message,
+  reasoningText,
   onPreviewImage,
 }: {
   message: AiChatMessage;
+  /** 该条回答的思考过程快照（只在本次运行内存里，不落盘；没有就不显示） */
+  reasoningText?: string;
   onPreviewImage: (url: string) => void;
 }) {
   const { t } = useTranslation('ai');
@@ -102,47 +106,56 @@ const ChatMessageBody = memo(function ChatMessageBody({
           <img src="/logo.svg" alt="" className="h-full w-full" draggable={false} />
         )}
       </div>
+      {/* 头像右侧的列：思考过程块（若有）在上、气泡在下。宽度上限放在列上，
+          气泡按内容收缩（用户侧靠 items-end、助手侧靠 items-start），与原来单气泡的观感一致。 */}
       <div
-        className={`min-w-0 max-w-[80%] select-text whitespace-pre-wrap break-words rounded-xl px-2.5 py-1.5 text-sm leading-relaxed ${
-          isUser ? 'bg-[var(--brand-green)] text-white' : 'bg-[var(--ai-bubble-bg)] text-[var(--text-primary)]'
-        }`}
+        className={`flex min-w-0 max-w-[80%] flex-col gap-1 ${isUser ? 'items-end' : 'items-start'}`}
       >
-        {/* 用户发的图片：缩略图在上、文字在下，点击放大。
-            这里显示的是随消息一起存下来的图，所以重开面板也还在。 */}
-        {isUser && message.images && message.images.length > 0 ? (
-          <div className="mb-1.5 flex flex-wrap gap-1.5">
-            {message.images.map((image, imageIndex) => (
-              <button
-                key={imageIndex}
-                type="button"
-                onClick={() => onPreviewImage(`data:${image.mediaType};base64,${image.dataBase64}`)}
-                title={t('previewImage')}
-                className="overflow-hidden rounded-lg ring-1 ring-inset ring-white/30"
-              >
-                <img
-                  src={`data:${image.mediaType};base64,${image.dataBase64}`}
-                  alt=""
-                  className="h-16 w-16 object-cover transition-transform hover:scale-105"
-                />
-              </button>
-            ))}
-          </div>
+        {!isUser && reasoningText ? (
+          <AiReasoningBlock text={reasoningText} thinking={false} />
         ) : null}
-        {isUser && message.documents && message.documents.length > 0 ? (
-          <div className="mb-1.5 flex flex-wrap gap-1.5">
-            {message.documents.map((document, documentIndex) => (
-              <span
-                key={`${document.name}-${documentIndex}`}
-                title={document.truncated ? `${document.name}（内容过长，仅附前一部分）` : document.name}
-                className="inline-flex max-w-[14em] items-center gap-1 rounded-lg bg-black/10 px-2 py-1 text-[0.7rem] leading-none text-white/90"
-              >
-                <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span className="truncate">{document.name}</span>
-              </span>
-            ))}
-          </div>
-        ) : null}
-        {rendered}
+        <div
+          className={`min-w-0 max-w-full select-text whitespace-pre-wrap break-words rounded-xl px-2.5 py-1.5 text-sm leading-relaxed ${
+            isUser ? 'bg-[var(--brand-green)] text-white' : 'bg-[var(--ai-bubble-bg)] text-[var(--text-primary)]'
+          }`}
+        >
+          {/* 用户发的图片：缩略图在上、文字在下，点击放大。
+              这里显示的是随消息一起存下来的图，所以重开面板也还在。 */}
+          {isUser && message.images && message.images.length > 0 ? (
+            <div className="mb-1.5 flex flex-wrap gap-1.5">
+              {message.images.map((image, imageIndex) => (
+                <button
+                  key={imageIndex}
+                  type="button"
+                  onClick={() => onPreviewImage(`data:${image.mediaType};base64,${image.dataBase64}`)}
+                  title={t('previewImage')}
+                  className="overflow-hidden rounded-lg ring-1 ring-inset ring-white/30"
+                >
+                  <img
+                    src={`data:${image.mediaType};base64,${image.dataBase64}`}
+                    alt=""
+                    className="h-16 w-16 object-cover transition-transform hover:scale-105"
+                  />
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {isUser && message.documents && message.documents.length > 0 ? (
+            <div className="mb-1.5 flex flex-wrap gap-1.5">
+              {message.documents.map((document, documentIndex) => (
+                <span
+                  key={`${document.name}-${documentIndex}`}
+                  title={document.truncated ? `${document.name}（内容过长，仅附前一部分）` : document.name}
+                  className="inline-flex max-w-[14em] items-center gap-1 rounded-lg bg-black/10 px-2 py-1 text-[0.7rem] leading-none text-white/90"
+                >
+                  <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{document.name}</span>
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {rendered}
+        </div>
       </div>
     </div>
   );
@@ -150,8 +163,12 @@ const ChatMessageBody = memo(function ChatMessageBody({
 
 interface AiChatPanelProps {
   messages: AiChatMessage[];
-  /** 正在流式生成的内容；为空表示这一轮还没开始出字 */
+  /** 正在流式生成的正文；为空表示这一轮还没开始出字 */
   streamingText: string;
+  /** 正在流式生成的思考过程；为空表示这一轮没有思考或还没开始 */
+  streamingReasoning: string;
+  /** 已落定回答的思考过程快照（messageId → 思考内容；只在内存，不落盘） */
+  reasoningByMessage: Record<string, string>;
   /** 待确认的删除提案；非空时在消息列表下方显示确认卡片 */
   pendingDelete: AiDeleteRequestItem[] | null;
   /** 最近一次删除结果 */
@@ -185,6 +202,8 @@ interface AiChatPanelProps {
   canChat: boolean;
   /** images 为空时就是纯文字发送 */
   onSend: (text: string, images: AttachedImage[], documents: AiChatDocument[]) => void;
+  /** 停止正在进行的生成（丢弃半截回复，用户提问保留在历史里） */
+  onStop: () => void;
   onCollapse: () => void;
   /** 点「清空」：只负责**弹出二次确认**，不直接清 */
   onClear: () => void;
@@ -201,6 +220,8 @@ interface AiChatPanelProps {
 export function AiChatPanel({
   messages,
   streamingText,
+  streamingReasoning,
+  reasoningByMessage,
   pendingDelete,
   deleteResult,
   isDeleting,
@@ -218,6 +239,7 @@ export function AiChatPanel({
   onSwitchModel,
   canChat,
   onSend,
+  onStop,
   onCollapse,
   onClear,
   hasEarlier,
@@ -378,13 +400,14 @@ export function AiChatPanel({
   // 消息、流式增量、发送状态变化时跟随到底部；用 scrollTop 而不是 scrollIntoView，
   // 避免连带滚动整个页面。
   //
-  // ⚠️ 依赖里必须有 streamingText：正文是一段段追加的，而 messages 在整轮结束前
-  // 不会变 —— 少了它，流式输出期间就完全不会滚动，只有回答落定那一下才跳到底部。
+  // ⚠️ 依赖里必须有 streamingText / streamingReasoning：两者都是一段段追加的，
+  // 而 messages 在整轮结束前不会变 —— 少了它们，流式输出期间就完全不会滚动，
+  // 只有回答落定那一下才跳到底部。
   useEffect(() => {
     const node = listRef.current;
     if (!node || !stickToBottomRef.current) return;
     node.scrollTop = node.scrollHeight;
-  }, [messages, streamingText, isSending]);
+  }, [messages, streamingText, streamingReasoning, isSending]);
 
   const handleSubmit = () => {
     const text = draft.trim();
@@ -572,7 +595,7 @@ export function AiChatPanel({
             const previousDayLabel = index > 0 ? formatDayLabel(visibleMessages[index - 1]?.at) : '';
             return (
               <div
-                key={index}
+                key={message.id ?? index}
                 className={`group flex flex-col gap-0.5 ${isUser ? 'items-end' : 'items-start'}`}
               >
                 {dayLabel && dayLabel !== previousDayLabel ? (
@@ -584,7 +607,11 @@ export function AiChatPanel({
                     {index > 0 && <span className="h-px flex-1 bg-[var(--border-color)]" />}
                   </div>
                 ) : null}
-                <ChatMessageBody message={message} onPreviewImage={setPreviewUrl} />
+                <ChatMessageBody
+                  message={message}
+                  reasoningText={!isUser && message.id ? reasoningByMessage[message.id] : undefined}
+                  onPreviewImage={setPreviewUrl}
+                />
                 {/* 本轮实际使用的模型（后端回传的真值）：常驻显示，不跟着动作条一起等 hover。
                     切换模型后前后两条回答并排一看就知道有没有生效。 */}
                 {!isUser && message.model ? (
@@ -624,18 +651,26 @@ export function AiChatPanel({
           })
         )}
 
-        {/* 正在生成的回答：边收边显示，让人看到"它在写字"而不是干等 */}
-        {streamingText ? (
+        {/* 正在生成的回答/思考：边收边显示，让人看到"它在想/它在写"而不是干等 */}
+        {streamingText || streamingReasoning ? (
           <div className="flex items-start gap-2">
             <div className="mt-0.5 h-6 w-6 shrink-0 overflow-hidden rounded-full">
               <img src="/logo.svg" alt="" className="h-full w-full" draggable={false} />
             </div>
-            {/* 流式过程中的气泡必须与落定后的**同一个底色**：
-                否则回答结束的一瞬间气泡会变一次色，很跳。 */}
-            <div className="min-w-0 max-w-[80%] whitespace-pre-wrap break-words rounded-xl bg-[var(--ai-bubble-bg)] px-2.5 py-1.5 text-sm leading-relaxed text-[var(--text-primary)]">
-              {renderMarkdown(streamingText)}
-              {/* 光标：暗示还在继续输出 */}
-              <span className="ml-0.5 inline-block h-3 w-1 translate-y-0.5 animate-pulse bg-[var(--brand-green)]" />
+            <div className="flex min-w-0 max-w-[80%] flex-col items-start gap-1">
+              {/* 开始出正文后 thinking 变 false，思考块自动收起成一行，用户可点开重看 */}
+              {streamingReasoning ? (
+                <AiReasoningBlock text={streamingReasoning} thinking={!streamingText} />
+              ) : null}
+              {streamingText ? (
+                /* 流式过程中的气泡必须与落定后的**同一个底色**：
+                   否则回答结束的一瞬间气泡会变一次色，很跳。 */
+                <div className="min-w-0 max-w-full whitespace-pre-wrap break-words rounded-xl bg-[var(--ai-bubble-bg)] px-2.5 py-1.5 text-sm leading-relaxed text-[var(--text-primary)]">
+                  {renderMarkdown(streamingText)}
+                  {/* 光标：暗示还在继续输出 */}
+                  <span className="ml-0.5 inline-block h-3 w-1 translate-y-0.5 animate-pulse bg-[var(--brand-green)]" />
+                </div>
+              ) : null}
             </div>
           </div>
         ) : isSending ? (
@@ -855,20 +890,33 @@ export function AiChatPanel({
                 {activeModel || t('noModel')}
               </span>
             )}
-            <button
-              type="button"
-              onClick={handleSubmit}
-              disabled={
-                !canChat
-                || isSending
-                || (!draft.trim() && attachments.length === 0 && documents.length === 0)
-              }
-              title={t('send')}
-              aria-label={t('send')}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--brand-green)] text-white transition-colors hover:bg-[var(--brand-green-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Send className="h-3.5 w-3.5" />
-            </button>
+            {isSending ? (
+              /* 生成中：同一个位置的按钮切成「停止」。点击后丢弃半截回复并中断请求，
+                 用户提问保留在历史里，可直接重试。 */
+              <button
+                type="button"
+                onClick={onStop}
+                title={t('stop')}
+                aria-label={t('stop')}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--brand-green)] text-white transition-colors hover:bg-[var(--brand-green-hover)]"
+              >
+                <Square className="h-3 w-3 fill-current" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSubmit}
+                disabled={
+                  !canChat
+                  || (!draft.trim() && attachments.length === 0 && documents.length === 0)
+                }
+                title={t('send')}
+                aria-label={t('send')}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--brand-green)] text-white transition-colors hover:bg-[var(--brand-green-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         </div>
       </div>

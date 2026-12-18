@@ -9,6 +9,7 @@
 use super::config::read_config;
 use super::presets::{find_preset, AiProtocol};
 use super::stream::StreamDecoder;
+use super::stream_cancel::{CancelToken, STREAM_CANCELLED_MESSAGE};
 use super::tools::{
     anthropic_tools, extract_inline_tool_calls, has_inline_tool_markup, openai_tools,
     parse_tool_calls, AiToolCall, TOOL_LIST_DIRECTORY, TOOL_READ_FILE, TOOL_READ_ITEM_DETAIL,
@@ -703,34 +704,48 @@ struct StreamOutcome {
     reasoning: Option<String>,
 }
 
-/// 收完整个流：增量逐个交给 `on_delta`，返回累积正文、工具调用与思维链。
+/// 收完整个流：增量逐个交给 `on_delta`，思维链片段交给 `on_reasoning`，
+/// 返回累积正文、工具调用与思维链。
 ///
 /// 超时是**空闲超时**而不是整段超时：长回答慢慢吐是正常的，"一个字节都不来"才该断。
 /// `on_activity` 在「收到了数据、但这一段没有正文增量」时调用（思考模式的
 /// `reasoning_content`、流式 tool_calls 参数分片等）—— 上层据此向前端发活动心跳，
 /// 避免前端看门狗把长思考误判成卡死。
-async fn consume_stream<F, A>(
+/// `cancel` 在每等一块数据前与读取赛跑：用户点「停止」时立即返回，不再继续消耗流。
+async fn consume_stream<F, A, R>(
     response: &mut reqwest::Response,
     protocol: AiProtocol,
+    cancel: &CancelToken,
     on_delta: &mut F,
     on_activity: &mut A,
+    on_reasoning: &mut R,
 ) -> Result<StreamOutcome, String>
 where
     F: FnMut(&str),
     A: FnMut(),
+    R: FnMut(&str),
 {
     let mut decoder = StreamDecoder::new(protocol);
     let mut full = String::new();
 
     loop {
-        let next = match tokio::time::timeout(STREAM_IDLE_TIMEOUT, response.chunk()).await {
-            Ok(result) => result.map_err(|error| format!("读取流式响应失败: {}", error))?,
-            Err(_) => {
-                return Err(format!(
-                    "已经 {} 秒没有收到任何数据，连接已中断。可能是网络不稳定，或该服务商暂时没有响应。",
-                    STREAM_IDLE_TIMEOUT_SECS
-                ))
-            }
+        // 已经取消过就先退出，不必再等下一块
+        if cancel.is_cancelled() {
+            return Err(STREAM_CANCELLED_MESSAGE.to_string());
+        }
+        // 取消与空闲超时竞争：取消优先（biased），用户点了停止不该再等 30 秒
+        let next = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(STREAM_CANCELLED_MESSAGE.to_string()),
+            result = tokio::time::timeout(STREAM_IDLE_TIMEOUT, response.chunk()) => match result {
+                Ok(result) => result.map_err(|error| format!("读取流式响应失败: {}", error))?,
+                Err(_) => {
+                    return Err(format!(
+                        "已经 {} 秒没有收到任何数据，连接已中断。可能是网络不稳定，或该服务商暂时没有响应。",
+                        STREAM_IDLE_TIMEOUT_SECS
+                    ))
+                }
+            },
         };
         // 流正常结束
         let Some(chunk) = next else { break };
@@ -738,15 +753,21 @@ where
         // 直接把字节喂给解码器：**不能在这里按分片解码** ——
         // 网络分片边界可能落在一个多字节字符中间，那样一个汉字会被解成两个替换字符，
         // 而这段文本既要实时显示、也要写进会话记录。解码在解码器里按"完整行"做。
-        let mut saw_delta = false;
-        for delta in decoder.push_bytes(&chunk) {
-            saw_delta = true;
+        let mut saw_progress = false;
+        let content_deltas = decoder.push_bytes(&chunk);
+        // 先推思考片段、再推正文：同一块里若两者都有，思考本来就在正文之前
+        for fragment in decoder.take_reasoning_fragments() {
+            saw_progress = true;
+            on_reasoning(&fragment);
+        }
+        for delta in content_deltas {
+            saw_progress = true;
             full.push_str(&delta);
             on_delta(&delta);
         }
-        // 这一片有数据但没有正文（思维链 / tool_calls 分片 / SSE 心跳注释）：
-        // 告诉上层连接还活着。正文增量本身已能刷新看门狗，不额外发心跳。
-        if !saw_delta {
+        // 这一片有数据但既没有正文也没有思考片段（tool_calls 分片 / SSE 心跳注释）：
+        // 告诉上层连接还活着。正文/思考增量本身已能刷新看门狗，不额外发心跳。
+        if !saw_progress {
             on_activity();
         }
         if decoder.finished {
@@ -761,6 +782,10 @@ where
     for delta in decoder.finish() {
         full.push_str(&delta);
         on_delta(&delta);
+    }
+    // 流末尾没有换行的最后一行也可能带思考片段
+    for fragment in decoder.take_reasoning_fragments() {
+        on_reasoning(&fragment);
     }
 
     // 思维链要单独取走再判断：空串表示这个模型这一轮没有思考内容
@@ -875,19 +900,25 @@ pub async fn fetch_models() -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
-/// 流式对话：每收到一段增量就调用一次 `on_delta`，最后返回完整正文。
+/// 流式对话：每收到一段增量就调用一次 `on_delta`，思维链片段调用 `on_reasoning`，
 /// 没有正文增量但有流数据时调用 `on_activity`（见 `consume_stream` 的说明）。
 ///
 /// 用 `reqwest::Response::chunk()` 增量读取 —— 它不需要额外依赖，也不要求开 feature
 /// （`bytes_stream()` 会引入 futures-util）。SSE 的拆包与协议差异交给 stream.rs。
-pub async fn chat_stream<F, A>(
+///
+/// `cancel` 同时覆盖两个阶段：还没拿到响应头时点停止也能立即断开，
+/// 已经开始收流后由 `consume_stream` 每块之间检查。
+pub async fn chat_stream<F, A, R>(
     request: AiChatRequest,
+    cancel: &CancelToken,
     mut on_delta: F,
     mut on_activity: A,
+    mut on_reasoning: R,
 ) -> Result<AiChatReply, String>
 where
     F: FnMut(&str),
     A: FnMut(),
+    R: FnMut(&str),
 {
     let (protocol, base_url, api_key, model) = resolve_connection()?;
     let model = request.model.clone().unwrap_or(model);
@@ -897,19 +928,31 @@ where
 
     let client = http_client(STREAM_TIMEOUT_SECS, &base_url)?;
     let body = build_request_body(&request, protocol, &model, true);
-    // 发送、重试与非 2xx 处理都在这里面（见 send_with_reasoning_fallback）
-    let mut response = send_with_reasoning_fallback(
-        &client,
-        protocol,
-        &base_url,
-        &api_key,
-        request.session_id.as_deref(),
-        &body,
-    )
-    .await?;
+    // 发送阶段也听取消：连接建立/等待响应头期间用户点停止，直接丢弃请求，不等它返回。
+    // 发送、重试与非 2xx 处理都在 send_with_reasoning_fallback 里（见其说明）。
+    let mut response = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(STREAM_CANCELLED_MESSAGE.to_string()),
+        result = send_with_reasoning_fallback(
+            &client,
+            protocol,
+            &base_url,
+            &api_key,
+            request.session_id.as_deref(),
+            &body,
+        ) => result?,
+    };
 
     // 边收边发：用户能立刻看到字出来，而不是等整段返回
-    let outcome = consume_stream(&mut response, protocol, &mut on_delta, &mut on_activity).await?;
+    let outcome = consume_stream(
+        &mut response,
+        protocol,
+        cancel,
+        &mut on_delta,
+        &mut on_activity,
+        &mut on_reasoning,
+    )
+    .await?;
     let (content, tool_calls) = finalize_reply(outcome.content, outcome.tool_calls, &request.tools);
 
     // 只有正文空**且**没有工具调用才算真的没内容：

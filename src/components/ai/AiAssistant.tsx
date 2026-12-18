@@ -72,6 +72,7 @@ import type { AiDeleteOutcome, AiDeleteTargetSummary } from './moduleActionRegis
 import { formatReadPage } from './useAiModuleBridge';
 import { clearAiAsk, useAiAskRequest } from './aiAsk';
 import { notifyAiConfigChanged, subscribeAiConfig } from './aiConfigSignal';
+import { isStreamAbortedError, SendAbort, StreamAbortedError } from './sendAbort';
 import { useToast } from '../Toast';
 import type { AttachedImage } from './imageAttach';
 
@@ -109,6 +110,9 @@ const MIN_TOOL_CONTINUE_TOKENS = 256;
  * 或者哪天后端逻辑被改坏了。**没有它，按钮会永远停在"正在思考"，用户只能重启。**
  */
 const STREAM_IDLE_MS = 45_000;
+
+/** 没有思考快照时传给面板的稳定空对象（避免每次渲染新建引用）。 */
+const EMPTY_REASONING: Record<string, string> = {};
 
 interface AiAssistantProps {
   /** 当前模块 id（App 里的 visibleModuleId）；用于让助手知道"用户现在在哪" */
@@ -163,20 +167,34 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
   // 流式增量拼起来的"正在生成的回答"。它不进历史 —— 只有命令返回的完整正文才入库，
   // 这样即使漏掉几个事件，最终内容也不会残缺。
   const [streamingText, setStreamingText] = useState('');
+  // 正在流式生成的思考过程。只用于展示，不写入消息/磁盘；规则同上，按帧合并更新。
+  const [streamingReasoning, setStreamingReasoning] = useState('');
+  /**
+   * 已落定回答的思考过程快照：模块 → (消息 id → 思考内容)。
+   *
+   * **只在内存里**：刷新/重启后消失；清空对话、重试截断时随消息一起清理。
+   * 它是展示用的副本，不代表协议要求的 `reasoningContent`（那个按原规则随消息落盘回传）。
+   */
+  const [reasoningByModule, setReasoningByModule] = useState<
+    Record<string, Record<string, string>>
+  >({});
 
   // 流式增量先攒在 ref 里，按动画帧合并后再写入 state。
   // 后端每个 SSE 分片发一个事件，不合并的话每片都会让整个面板重渲染一次；
-  // 按帧合并后最多每帧渲染一次，肉眼仍然是连续打字。
+  // 按帧合并后最多每帧渲染一次，肉眼仍然是连续打字。正文与思考共用一个帧调度。
   const streamBufferRef = useRef('');
+  const reasoningBufferRef = useRef('');
   const streamFlushHandleRef = useRef<number | null>(null);
   const flushStreamingBuffer = useCallback(() => {
     streamFlushHandleRef.current = null;
-    const buffered = streamBufferRef.current;
-    if (!buffered) return;
+    const bufferedText = streamBufferRef.current;
+    const bufferedReasoning = reasoningBufferRef.current;
     streamBufferRef.current = '';
-    setStreamingText((previous) => previous + buffered);
+    reasoningBufferRef.current = '';
+    if (bufferedText) setStreamingText((previous) => previous + bufferedText);
+    if (bufferedReasoning) setStreamingReasoning((previous) => previous + bufferedReasoning);
   }, []);
-  /** 丢弃尚未落盘的增量：在 streamingText 被整体清空的那些时机调用，
+  /** 丢弃尚未落盘的增量：在 streamingText/streamingReasoning 被整体清空的那些时机调用，
       否则挂起的那一帧会在清空之后又把旧文字贴回来。 */
   const discardStreamingBuffer = useCallback(() => {
     if (streamFlushHandleRef.current !== null) {
@@ -184,6 +202,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
       streamFlushHandleRef.current = null;
     }
     streamBufferRef.current = '';
+    reasoningBufferRef.current = '';
   }, []);
   // 卸载时取消未落地的帧，避免对已卸载组件 setState
   useEffect(() => () => {
@@ -192,6 +211,8 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
 
   // 用 ref 保存"正在请求"的标记，避免快速连点导致并发请求
   const sendingRef = useRef(false);
+  /** 当前这一轮发送的停止控制器；没有在发送时为 null（「停止」按钮据此取消）。 */
+  const activeAbortRef = useRef<SendAbort | null>(null);
   /** 清空对话时递增；旧的异步请求在每个 await 后都要对不上这个代次并停止回写。 */
   const generationRef = useRef(0);
   // 已经向磁盘要过历史的模块，避免来回切换时反复读文件
@@ -213,6 +234,46 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
   const resetModuleSummary = useCallback((moduleId: string) => {
     delete summaryStateByModuleRef.current[moduleId];
     setCompressedByModule((previous) => {
+      if (!previous[moduleId]) return previous;
+      const next = { ...previous };
+      delete next[moduleId];
+      return next;
+    });
+  }, []);
+
+  /** 记住某条回答的思考过程快照（只在本次运行内可展开查看，不落盘）。 */
+  const rememberReasoning = useCallback(
+    (moduleId: string, messageId: string | undefined, reasoning: string | undefined) => {
+      const text = reasoning?.trim();
+      if (!messageId || !text) return;
+      setReasoningByModule((previous) => ({
+        ...previous,
+        [moduleId]: { ...(previous[moduleId] ?? {}), [messageId]: text },
+      }));
+    },
+    [],
+  );
+
+  /** 重试截断后只保留仍在历史里的思考快照，被截掉的消息不再保留。 */
+  const retainReasoningForMessages = useCallback(
+    (moduleId: string, messages: AiChatMessage[]) => {
+      setReasoningByModule((previous) => {
+        const current = previous[moduleId];
+        if (!current) return previous;
+        const keptIds = new Set(messages.map((message) => message.id).filter(Boolean));
+        const next = Object.fromEntries(
+          Object.entries(current).filter(([messageId]) => keptIds.has(messageId)),
+        );
+        if (Object.keys(next).length === Object.keys(current).length) return previous;
+        return { ...previous, [moduleId]: next };
+      });
+    },
+    [],
+  );
+
+  /** 清空某模块的思考快照（清空对话时用）。 */
+  const clearModuleReasoning = useCallback((moduleId: string) => {
+    setReasoningByModule((previous) => {
       if (!previous[moduleId]) return previous;
       const next = { ...previous };
       delete next[moduleId];
@@ -481,6 +542,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
     setErrorMessage('');
     discardStreamingBuffer();
     setStreamingText('');
+    setStreamingReasoning('');
   }, [activeModuleId, discardStreamingBuffer]);
 
   /**
@@ -780,6 +842,11 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
       sendingRef.current = true;
       const generation = generationRef.current;
       const isCurrent = () => generationRef.current === generation;
+      /** 停止控制器：用户点「停止生成」后 aborted 置位，所有 await 后的检查都靠它退出 */
+      const abort = new SendAbort();
+      activeAbortRef.current = abort;
+      // 本次发送是否仍然有效：既没被清空对话作废（代次），也没被用户停止
+      const isActive = () => isCurrent() && !abort.aborted;
       // 记住这一轮"要不要查数据"：重试同一问时要沿用（见 handleRetry）
       lastSkipLookupRef.current = skipLookup;
 
@@ -794,12 +861,13 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
       setIsSending(true);
       setErrorMessage('');
       setStreamingText('');
+      setStreamingReasoning('');
 
       try {
         // 首次历史/摘要还在读盘时先等它完成：否则发送会拿空历史构造请求，
         // 随后加载返回又可能覆盖刚发出的新消息。同一个模块的等待共用 ensure 的 Promise。
         await ensureModuleLoaded(moduleId);
-        if (!isCurrent()) return;
+        if (!isActive()) return;
         const history = historyOverride ?? historyByModuleRef.current[moduleId] ?? [];
         const toolPolicy = buildToolPolicy({
           actions: getModuleActions(moduleId),
@@ -849,7 +917,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
         pushMessage(moduleId, userMessage);
         // 等用户消息落盘后再发模型请求：失败重试时磁盘顺序始终是「用户在前、助手在后」。
         await persistUserTurn(moduleId, userMessage, images);
-        if (!isCurrent()) return;
+        if (!isActive()) return;
 
         summaryStateByModuleRef.current[moduleId] = builtTurn.summaryState;
         const compressed = builtTurn.summaryState.entries.length > 0;
@@ -868,7 +936,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
           } catch (error) {
             console.error('保存 AI 历史摘要失败:', error);
           }
-          if (!isCurrent()) return;
+          if (!isActive()) return;
         }
 
         // 后续工具轮维护的是**原始消息**（本地结果带 localToolOutput），每轮发送前
@@ -882,7 +950,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
         try {
           // 一轮 = 一次允许调用工具的模型请求；最后固定再给一轮强制作答。
           for (let round = 0; round <= maxToolRounds; round += 1) {
-            if (!isCurrent()) return;
+            if (!isActive()) return;
             const isFinalAnswerRound = round === maxToolRounds || stopToolUse;
             // ⚠️ 只有第一轮声明 tools：DeepSeek 思考模式要求带 tools 的请求回传所有历史
             // assistant 的 reasoning_content，而当前工具结果不是标准 tool_calls 协议。
@@ -898,8 +966,15 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
             }
 
             const onDelta = (delta: string) => {
-              if (!isCurrent() || activeModuleIdRef.current !== moduleId) return;
+              if (!isActive() || activeModuleIdRef.current !== moduleId) return;
               streamBufferRef.current += delta;
+              if (streamFlushHandleRef.current === null) {
+                streamFlushHandleRef.current = requestAnimationFrame(flushStreamingBuffer);
+              }
+            };
+            const onReasoning = (fragment: string) => {
+              if (!isActive() || activeModuleIdRef.current !== moduleId) return;
+              reasoningBufferRef.current += fragment;
               if (streamFlushHandleRef.current === null) {
                 streamFlushHandleRef.current = requestAnimationFrame(flushStreamingBuffer);
               }
@@ -917,7 +992,9 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
                 tools: attemptTools,
                 sessionId,
                 timeoutMessage: t('streamTimeout'),
+                abort,
                 onDelta,
+                onReasoning,
               });
             };
 
@@ -925,23 +1002,25 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
             try {
               reply = await callModel(roundTools);
             } catch (error) {
-              if (!isCurrent()) return;
+              if (!isActive()) return;
               // 兜底：万一仍撞上必须回传 reasoning_content 的 400，摘掉工具重试一次。
               if (roundTools.length === 0 || !/reasoning_content/i.test(String(error))) throw error;
               console.warn('服务端要求回传思维链，本轮改为不带工具重试:', error);
               roundTools = [];
               reply = await callModel(roundTools);
             }
-            if (!isCurrent()) return;
+            if (!isActive()) return;
 
             const calls = reply.toolCalls ?? [];
             if (calls.length === 0) {
               // 没有工具调用 = 这一轮就是答案；签名为当前模型快照。
-              pushAndPersist(moduleId, reply.content, {
+              const message = pushAndPersist(moduleId, reply.content, {
                 reasoningContent: reply.reasoningContent,
                 producedBy: producer ?? undefined,
                 model: reply.model,
               });
+              // 思考过程快照只留在本次运行内存里，刷新即消失（不随消息落盘展示字段）
+              rememberReasoning(moduleId, message.id, reply.reasoningContent);
               return;
             }
 
@@ -949,16 +1028,24 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
             // 否则明确给一句“没得出结论”，不能让用户对着空回复发愣。
             if (isFinalAnswerRound) {
               if (reply.content.trim()) {
-                pushAndPersist(moduleId, reply.content, {
+                const message = pushAndPersist(moduleId, reply.content, {
                   reasoningContent: reply.reasoningContent,
                   producedBy: producer ?? undefined,
                   model: reply.model,
                 });
+                rememberReasoning(moduleId, message.id, reply.reasoningContent);
               } else {
                 pushAndPersist(moduleId, t('tool.noConclusion'), { localToolOutput: true });
               }
               return;
             }
+
+            // 这一轮已经结束、接下来要执行工具：立刻清掉流式正文与思考。
+            // 不清就会出现两个问题：工具执行期间还挂着上一轮的思考/正文；
+            // 下一轮请求的增量又拼在上一轮后面（含 continue 跳过的分支）。
+            discardStreamingBuffer();
+            setStreamingText('');
+            setStreamingReasoning('');
 
             // 执行前按「本轮可执行白名单」再过滤一次：
             // 只读工具（含已开启的文件工具）任何时候都算；会改数据的工具只随声明轮放行。
@@ -966,9 +1053,9 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
               moduleId,
               calls,
               toolsForRound(toolPolicy, roundTools),
-              () => !isCurrent(),
+              () => !isActive(),
             );
-            if (!isCurrent()) return;
+            if (!isActive()) return;
 
             // 会改数据的动作到此为止：勾选已经改了、删除提案在等用户确认。
             if (changedData) return;
@@ -993,32 +1080,34 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
             turnMessages = [...turnMessages, ...fitted.messages];
             remainingToolTokens = Math.max(0, remainingToolTokens - fitted.usedTokens);
             if (remainingToolTokens < MIN_TOOL_CONTINUE_TOKENS) stopToolUse = true;
-
-            // 下一轮的正文从零开始显示：工具输出已经落在对话里，不必和它拼在一起。
-            discardStreamingBuffer();
-            setStreamingText('');
           }
         } catch (error) {
+          // 用户主动停止：半截回复直接丢弃，不弹错误框（用户自己点的停止不是故障）
+          if (!isActive() || isStreamAbortedError(error)) return;
           // 失败时保留用户输入在历史里，方便直接重试；错误单独展示，不混进对话正文。
-          if (isCurrent() && activeModuleIdRef.current === moduleId) {
+          if (activeModuleIdRef.current === moduleId) {
             setErrorMessage(String(error));
           } else {
             console.error('AI 请求失败（用户已切走模块）:', error);
           }
         }
       } catch (error) {
+        // 用户主动停止触发的结束不应展示成错误
+        if (!isActive() || isStreamAbortedError(error)) return;
         // ensureModuleLoaded 自己已兜底日志；这里接住构建/写盘等意外，避免永远停在发送态。
-        if (isCurrent() && activeModuleIdRef.current === moduleId) {
+        if (activeModuleIdRef.current === moduleId) {
           setErrorMessage(String(error));
         } else {
           console.error('AI 发送流程失败:', error);
         }
       } finally {
-        // 监听与看门狗的清理在 requestStreamReply 里完成；只有当前代次才能回收发送态，
+        // 监听、看门狗与停止控制器的清理：只有当前代次才能回收发送态，
         // 否则清空后新发起的请求会被旧请求的 finally 错误解锁。
+        if (activeAbortRef.current === abort) activeAbortRef.current = null;
         if (isCurrent()) {
           discardStreamingBuffer();
           setStreamingText('');
+          setStreamingReasoning('');
           sendingRef.current = false;
           setIsSending(false);
         }
@@ -1035,10 +1124,16 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
       getSessionId,
       pushAndPersist,
       pushMessage,
+      rememberReasoning,
       runToolCalls,
       t,
     ],
   );
+
+  /** 停止当前生成：丢弃半截回复，保留用户提问，并让后端断开连接。 */
+  const handleStop = useCallback(() => {
+    activeAbortRef.current?.abort();
+  }, []);
 
   /**
    * 重试某条用户消息：磁盘与内存都截断到它之前，再用原文字和原图片重发一次。
@@ -1064,6 +1159,8 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
       try {
         await truncateAiSessionFrom(moduleId, targetId, target.at);
         updateModuleHistory(moduleId, () => truncated);
+        // 思考快照只展示仍在历史里的消息：被截掉的那几条不再保留
+        retainReasoningForMessages(moduleId, truncated);
         // 摘要是从旧历史派生的缓存，重试截断后必须一起清掉；后端截断命令已删除摘要文件。
         resetModuleSummary(moduleId);
         setPendingDelete(null);
@@ -1085,7 +1182,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
         setErrorMessage(String(error));
       }
     },
-    [activeModuleId, handleSend, isLoadingEarlier, resetModuleSummary, updateModuleHistory],
+    [activeModuleId, handleSend, isLoadingEarlier, resetModuleSummary, retainReasoningForMessages, updateModuleHistory],
   );
 
   /** 重试最近一次提问：从后往前找最后一条用户消息，走与单条重试同一条路径。 */
@@ -1184,10 +1281,13 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
     loadingModulesRef.current.delete(moduleId);
     discardStreamingBuffer();
     setStreamingText('');
+    setStreamingReasoning('');
     // 清空对话 = 开一段新会话：会话 id 必须换，否则新对话还粘着上一段的路由/缓存
     delete sessionIdByModuleRef.current[moduleId];
     // 摘要状态引用的是旧历史，不清就会把已清空的内容继续带进下一次请求
     resetModuleSummary(moduleId);
+    // 思考快照同理：属于已清空的对话，不能留给下一段
+    clearModuleReasoning(moduleId);
     earlierCursorByModuleRef.current[moduleId] = null;
     updateModuleHistory(moduleId, () => []);
     setPendingDelete(null);
@@ -1205,6 +1305,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
     }
   }, [
     activeModuleId,
+    clearModuleReasoning,
     discardStreamingBuffer,
     isLoadingEarlier,
     resetModuleSummary,
@@ -1276,6 +1377,8 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
           key="panel"
           messages={currentHistory}
           streamingText={streamingText}
+          streamingReasoning={streamingReasoning}
+          reasoningByMessage={reasoningByModule[activeModuleId ?? ''] ?? EMPTY_REASONING}
           pendingDelete={pendingDelete?.items ?? null}
           deleteResult={deleteResult}
           isDeleting={isDeleting}
@@ -1295,6 +1398,7 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
           onSend={(text, attached, attachedDocuments) =>
             void handleSend(text, attached, undefined, false, attachedDocuments)
           }
+          onStop={handleStop}
           onCollapse={handleToggle}
           onClear={handleClearRequest}
           hasEarlier={(hasEarlierByModule[activeModuleId ?? ''] ?? false) && currentHistory.length > 0}
@@ -1592,9 +1696,9 @@ async function persistUserTurn(
 }
 
 /**
- * 发一次流式请求并把增量交给 `onDelta`，最后返回模型回复。
+ * 发一次流式请求并把增量交给 `onDelta` / `onReasoning`，最后返回模型回复。
  *
- * `messages` 在调用前已经归一化并放入预算；看门狗与事件监听仍在这里统一收口。
+ * `messages` 在调用前已经归一化并放入预算；看门狗、事件监听与停止控制仍在这里统一收口。
  *
  * 这里集中了三件容易写错的事，所以单独成函数：
  *   1. **先挂监听再发请求** —— 否则首批增量可能赶在监听挂上之前就到了；
@@ -1604,6 +1708,8 @@ async function persistUserTurn(
  *      或流式 tool_calls 参数分片时，正文还没有字，后端会另发活动心跳；
  *   3. **无论成功失败都要解绑监听、清掉定时器** —— 一次对话留下一个永久监听器，
  *      下次的增量会被累加两遍。
+ *
+ * 停止由 `abort` 负责：它的 Promise 与请求/看门狗赛跑，先 settle 者决定这一轮结果。
  */
 async function requestStreamReply(options: {
   streamId: string;
@@ -1614,9 +1720,24 @@ async function requestStreamReply(options: {
   sessionId: string;
   /** 看门狗触发时的提示语；由调用方传入，好跟着界面语言走 */
   timeoutMessage: string;
+  /** 本轮发送的停止控制器 */
+  abort: SendAbort;
   onDelta: (text: string) => void;
+  /** 思考过程增量片段（不是累积全文） */
+  onReasoning: (fragment: string) => void;
 }): Promise<AiChatReply> {
-  const { streamId, messages, tools, sessionId, timeoutMessage, onDelta } = options;
+  const {
+    streamId,
+    messages,
+    tools,
+    sessionId,
+    timeoutMessage,
+    abort,
+    onDelta,
+    onReasoning,
+  } = options;
+  // 已经被停止过就不必再发请求（例如上一轮刚被停止、循环还没退出）
+  if (abort.aborted) throw new StreamAbortedError();
   let unlisten: (() => void) | null = null;
   let watchdogHandle: number | undefined;
   let rejectTimeout: ((error: Error) => void) | null = null;
@@ -1626,6 +1747,7 @@ async function requestStreamReply(options: {
   const timeoutPromise = new Promise<never>((_, reject) => {
     rejectTimeout = reject;
   });
+  const abortPromise = abort.abortPromise();
   const resetWatchdog = () => {
     window.clearTimeout(watchdogHandle);
     watchdogHandle = window.setTimeout(
@@ -1636,24 +1758,35 @@ async function requestStreamReply(options: {
 
   try {
     // 先挂监听再发请求，否则首批增量可能在挂上之前就到了。
-    // 正文增量与活动心跳都算「服务端还在响应」，各自按 streamId 过滤掉别的请求。
-    unlisten = await listenAiStream(
-      (delta) => {
+    // 正文增量、思考片段与活动心跳都算「服务端还在响应」，各自按 streamId 过滤掉别的请求。
+    unlisten = await listenAiStream({
+      onDelta: (delta) => {
         if (delta.streamId !== streamId) return;
         resetWatchdog();
         onDelta(delta.text);
       },
-      (activity) => {
+      onReasoning: (reasoning) => {
+        if (reasoning.streamId !== streamId) return;
+        resetWatchdog();
+        onReasoning(reasoning.text);
+      },
+      onActivity: (activity) => {
         if (activity.streamId !== streamId) return;
         resetWatchdog();
       },
-    );
+    });
     resetWatchdog();
+    // 挂监听期间用户可能已经点了停止：这时不发请求，直接按已停止结束
+    if (abort.aborted) throw new StreamAbortedError();
 
-    // 与看门狗赛跑：卡住时后者先 reject，把这一轮结束掉并把按钮放开
+    // 登记当前请求：停止时后端按这个 streamId 取消；本函数结束时解除登记
+    abort.setActiveStream(streamId);
+
+    // 与看门狗、停止信号赛跑：任一先到就结束这一轮
     return await Promise.race([
       aiChatStream({ messages, tools, sessionId }, streamId),
       timeoutPromise,
+      abortPromise,
     ]);
   } finally {
     // 清理看门狗：不清理虽然无害（已结束的 Promise 再 reject 是空操作），
@@ -1661,6 +1794,7 @@ async function requestStreamReply(options: {
     window.clearTimeout(watchdogHandle);
     // 必须取消监听：否则一次对话留下一个永久监听器，下次的增量会被累加两遍
     unlisten?.();
+    abort.setActiveStream(null);
   }
 }
 

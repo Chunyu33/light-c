@@ -21,6 +21,7 @@ mod file_tools;
 mod presets;
 mod session;
 mod stream;
+mod stream_cancel;
 mod tools;
 
 // 对外导出：只导出命令层与前端类型真正用得到的东西。
@@ -40,6 +41,7 @@ pub use file_tools::{
     DirectoryListing, FileToolError, ReadFileResult,
 };
 pub use presets::{list_providers, AiProviderPreset};
+pub use stream_cancel::StreamRegistry;
 pub use session::{
     append_message, clear_all_sessions, clear_session, load_session, load_session_page,
     load_session_range, load_summary, save_summary, sessions_root, truncate_from,

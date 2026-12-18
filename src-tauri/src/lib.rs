@@ -59,6 +59,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        // 流式请求取消表：由 ai_chat_stream 登记、cancel_ai_stream 按 stream_id 取消
+        .manage(crate::ai::StreamRegistry::default())
         .setup(move |app| {
             if let Some(webview_data_directory) = portable_webview_data_directory.clone() {
                 let window_configs = app.config().app.windows.clone();
@@ -214,6 +216,7 @@ pub fn run() {
             test_ai_connection,
             ai_chat,
             ai_chat_stream,
+            cancel_ai_stream,
             save_ai_attachment,
             read_ai_attachment,
             pick_ai_attachments,

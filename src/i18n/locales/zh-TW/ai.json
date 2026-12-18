@@ -14,6 +14,8 @@
   "inputPlaceholder": "問點什麼…（Enter 送出，Shift+Enter 換行）",
   "send": "傳送",
   "thinking": "正在思考…",
+  "stop": "停止生成",
+  "reasoningTitle": "思考過程",
   "askHint": "諮詢 AI 助手",
   "askQuestion": {
     "file": "檔案「{{target}}」是什麼？有什麼作用？可以刪除嗎，刪除後可能有什麼影響？",

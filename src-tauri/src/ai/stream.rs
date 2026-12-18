@@ -57,6 +57,12 @@ pub struct StreamDecoder {
     /// （"The reasoning_content in the thinking mode must be passed back to the API"）。
     /// 它**不进正文**：界面显示和落盘内容都只用 content。
     reasoning: String,
+    /// 自上次取走以来新收到的思维链片段（流式展示用）。
+    ///
+    /// 与 `reasoning` 并存是刻意的：`reasoning` 是**完整累积值**，最终随回复返回；
+    /// 这里只放增量片段，由调用方在网络每到达一块时取走推给前端。
+    /// 需要分开是因为展示要的是"实时片段"，而不是每次都把累积全文重发一遍。
+    reasoning_fragments: Vec<String>,
     /// 累积中的工具调用，按分片索引排序保证顺序稳定
     partial_tools: BTreeMap<usize, PartialToolCall>,
 }
@@ -69,6 +75,7 @@ impl StreamDecoder {
             finished: false,
             overflowed: false,
             reasoning: String::new(),
+            reasoning_fragments: Vec::new(),
             partial_tools: BTreeMap::new(),
         }
     }
@@ -76,6 +83,11 @@ impl StreamDecoder {
     /// 取走这一轮累积的思维链。为空表示这个模型/这一轮没有思考内容。
     pub fn take_reasoning(&mut self) -> String {
         std::mem::take(&mut self.reasoning)
+    }
+
+    /// 取走自上次调用以来新收到的思维链片段（按到达顺序）。
+    pub fn take_reasoning_fragments(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.reasoning_fragments)
     }
 
     /// 喂入一段原始文本；内部就是字节版本，**只有单测用**（生产路径都走 `push_bytes`）。
@@ -222,6 +234,7 @@ impl StreamDecoder {
 
         // 思考模式的思维链单独收下，**不进正文**（回传规则见 reasoning 字段的说明）
         if let Some(fragment) = extract_reasoning_fragment(&value, self.protocol) {
+            self.reasoning_fragments.push(fragment.clone());
             self.reasoning.push_str(&fragment);
         }
 
@@ -258,15 +271,20 @@ fn parse_anthropic_delta(value: &serde_json::Value) -> Option<String> {
 /// 与 `content` **同级**；正文那边只读 `content`，所以这里必须单独收一遍。
 /// Anthropic 的思考是独立的 content block，而我们的 Anthropic 路径不开启思考，这里不处理。
 fn extract_reasoning_fragment(value: &serde_json::Value, protocol: AiProtocol) -> Option<String> {
-    match protocol {
+    let text = match protocol {
         AiProtocol::OpenAi => value
             .get("choices")?
             .get(0)?
             .get("delta")?
             .get("reasoning_content")?
-            .as_str()
-            .map(|text| text.to_string()),
-        AiProtocol::Anthropic => None,
+            .as_str()?,
+        AiProtocol::Anthropic => return None,
+    };
+    // 空串不是内容：不发无意义的事件，也不污染"有没有思考"的判断
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
     }
 }
 
@@ -439,5 +457,21 @@ mod tests {
         assert_eq!(deltas, vec!["这是缓存目录。".to_string()], "思维链不该混进正文");
         assert_eq!(decoder.take_reasoning(), "先看路径再判断用途");
         assert_eq!(decoder.take_reasoning(), "", "取过一次就空了");
+    }
+
+    #[test]
+    fn reasoning_fragments_are_exposed_per_chunk_for_live_display() {
+        // 思考过程的实时展示需要「每块新片段」，而不是每次拿累积全文重发
+        let mut decoder = StreamDecoder::new(AiProtocol::OpenAi);
+        let content = decoder.push("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"先看\"}}]}\n");
+        assert!(content.is_empty(), "思维链片段不该出现在正文增量里");
+        assert_eq!(decoder.take_reasoning_fragments(), vec!["先看".to_string()]);
+        assert!(decoder.take_reasoning_fragments().is_empty(), "取走后应清空");
+
+        decoder.push("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"再看\"}}]}\n");
+        decoder.push("data: {\"choices\":[{\"delta\":{\"content\":\"结论\"}}]}\n");
+        assert_eq!(decoder.take_reasoning_fragments(), vec!["再看".to_string()]);
+        // 累积值仍是完整思维链，供最终回传
+        assert_eq!(decoder.take_reasoning(), "先看再看");
     }
 }

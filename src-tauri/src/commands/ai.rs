@@ -104,6 +104,18 @@ pub struct AiStreamDelta {
     pub text: String,
 }
 
+/// 流式思考的增量片段：还没出正文时推给前端展示（不入库）。
+///
+/// 与 `AiStreamDelta` 分开事件：展示层需要把两者放在不同区域（思考块 / 正文气泡）。
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiStreamReasoning {
+    /// 与发起请求时传入的一致；前端据此过滤
+    pub stream_id: String,
+    /// 本片段新增的思考内容（不是累积全文）
+    pub text: String,
+}
+
 /// 流活动心跳：这一段收到了服务端数据、但没有正文增量（思考模式的思维链、
 /// 流式工具参数分片等）。前端据此刷新看门狗，长思考不会被误判成卡死。
 #[derive(Clone, serde::Serialize)]
@@ -308,17 +320,26 @@ pub fn save_ai_summary(
 #[tauri::command]
 pub async fn ai_chat_stream(
     app: tauri::AppHandle,
+    registry: tauri::State<'_, crate::ai::StreamRegistry>,
     request: AiChatRequest,
     stream_id: String,
 ) -> Result<AiChatReply, String> {
     use tauri::Emitter;
 
+    // 先登记取消信号并把守卫留在本函数作用域：命令返回（成功/失败/取消）时 Drop 自动注销。
+    // 前端点「停止」时通过 `cancel_ai_stream` 查找同一个 stream_id 发取消。
+    let registration = registry.register(stream_id.clone());
+    let cancel = registration.token();
+
     let emitter = app.clone();
     let event_stream_id = stream_id.clone();
     let activity_emitter = app.clone();
     let activity_stream_id = stream_id.clone();
+    let reasoning_emitter = app.clone();
+    let reasoning_stream_id = stream_id;
     crate::ai::chat_stream(
         request,
+        &cancel,
         move |delta: &str| {
             // 事件发送失败不作为致命错误：命令的返回值里还有完整正文
             let _ = emitter.emit(
@@ -338,6 +359,29 @@ pub async fn ai_chat_stream(
                 },
             );
         },
+        move |fragment: &str| {
+            // 思考片段同样只是展示信号：最终思维链随命令返回值回传
+            let _ = reasoning_emitter.emit(
+                "ai-stream-reasoning",
+                AiStreamReasoning {
+                    stream_id: reasoning_stream_id.clone(),
+                    text: fragment.to_string(),
+                },
+            );
+        },
     )
     .await
+}
+
+/// 停止正在进行的流式对话（前端「停止生成」按钮）。
+///
+/// 幂等：流已经结束或 id 不存在时直接忽略。取消后 `ai_chat_stream`
+/// 会在下一块数据前退出并返回 `STREAM_CANCELLED_MESSAGE`，前端不把它当错误展示。
+#[tauri::command]
+pub fn cancel_ai_stream(
+    registry: tauri::State<'_, crate::ai::StreamRegistry>,
+    stream_id: String,
+) {
+    // 返回值未命中也不报错：通常只是流刚好自然结束了
+    let _ = registry.cancel(&stream_id);
 }
