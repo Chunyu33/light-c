@@ -1,8 +1,9 @@
 // ============================================================================
 // 支持作者组件（设置 - 意见反馈 里的卡片）
 //
-// 卡片本身只负责"摆出赞赏码 + 切换"，点开后的放大视图由 `SupportModal` 提供。
-// 侧边栏的爱心图标用的是同一个弹窗，二维码与切换逻辑只有一份。
+// 卡片本身只负责"摆出赞赏码 + 切换"；点「点击放大」直接弹出大图预览 `QrZoomModal`，
+// 不再绕一层侧边栏的赞助介绍弹窗（那个只留给侧边栏爱心入口）。
+// 两个入口共用 `PaymentSwitch` 的支付方式切换，二维码与配色只有一份。
 // ============================================================================
 
 import { useState } from 'react';
@@ -10,7 +11,8 @@ import { Check, Coffee } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import wechatQr from '../../assets/r_wechat_qr.jpg';
 import alipayQr from '../../assets/r_alipay_qr.jpg';
-import { PAYMENT_OPTIONS, SupportModal, type PaymentType } from '../SupportModal';
+import { PaymentSwitch, type PaymentType } from '../PaymentSwitch';
+import { QrZoomButton, QrZoomModal } from '../QrZoomModal';
 import { SponsorListEntry } from '../SponsorListEntry';
 
 /**
@@ -24,7 +26,8 @@ export function SupportAuthor() {
   const { t } = useTranslation('common');
   const [paymentType, setPaymentType] = useState<PaymentType>('wechat');
   const [isTransitioning, setIsTransitioning] = useState(false);
-  const [isModalOpen, setIsModalOpen] = useState(false);
+  // 点击放大后的大图预览弹窗
+  const [isZoomOpen, setIsZoomOpen] = useState(false);
 
   // 切换支付方式时先淡出再换图：直接换 src 会瞬间跳变，观感生硬
   const handlePaymentChange = (type: PaymentType) => {
@@ -53,43 +56,18 @@ export function SupportAuthor() {
           <div className="flex flex-col @[24rem]:flex-row items-center @[24rem]:items-start gap-5">
             {/* 左列：赞赏码、扫描提示、支付方式切换 */}
             <div className="flex flex-col items-center shrink-0">
-              <div
-                onClick={() => setIsModalOpen(true)}
-                style={{ width: QR_DISPLAY_SIZE, height: QR_DISPLAY_SIZE }}
-                className="relative rounded-xl border border-[var(--border-color)] overflow-hidden bg-white cursor-pointer hover:shadow-lg hover:border-[var(--brand-green)] transition-all duration-200 group"
-              >
-                <img
-                  src={qrSrc}
-                  alt={qrAlt}
-                  className={`w-full h-full object-contain transition-opacity duration-150 ${isTransitioning ? 'opacity-0' : 'opacity-100'}`}
-                />
-                {/* 悬停放大提示 */}
-                <div className="absolute inset-0 bg-black/0 group-hover:bg-black/10 transition-colors duration-200 flex items-center justify-center">
-                  <div className="opacity-0 group-hover:opacity-100 transition-opacity duration-200 bg-black/60 text-white text-[0.71rem] px-2 py-1 rounded-full">
-                    {t('zoom')}
-                  </div>
-                </div>
-              </div>
-              <p className="text-[0.71rem] text-[var(--text-faint)] text-center mt-2">
-                {t('supportQrHint')}
-              </p>
+              {/* 二维码 + 底部「点击放大」说明条合为一张卡片，点击直接开大图预览；
+                  原图片下方的「点击放大，扫码支持」与说明条重复，已移除 */}
+              <QrZoomButton
+                src={qrSrc}
+                alt={qrAlt}
+                size={QR_DISPLAY_SIZE}
+                fading={isTransitioning}
+                onClick={() => setIsZoomOpen(true)}
+              />
 
               {/* 支付方式切换：跟赞赏码同列，切换结果直接作用在上方图片上 */}
-              <div className="mt-3 inline-flex bg-[var(--bg-card)] rounded-xl p-1 border border-[var(--border-color)]">
-                {PAYMENT_OPTIONS.map((option) => (
-                  <button
-                    key={option.type}
-                    onClick={() => handlePaymentChange(option.type)}
-                    className={`px-4 py-1.5 text-xs font-medium rounded-lg transition-all duration-200 ${
-                      paymentType === option.type
-                        ? `${option.activeClass} text-white shadow-sm`
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {t(option.labelKey)}
-                  </button>
-                ))}
-              </div>
+              <PaymentSwitch value={paymentType} onChange={handlePaymentChange} className="mt-3" />
             </div>
 
             {/* 右列：说明文案 + 支持要点 */}
@@ -115,12 +93,12 @@ export function SupportAuthor() {
         </div>
       </div>
 
-      {/* 放大视图：与侧边栏爱心图标共用同一个弹窗组件。
-          把卡片上当前选中的支付方式带过去，否则弹窗会停在微信，让人以为切换没生效。 */}
-      <SupportModal
-        isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+      {/* 大图预览：直接读卡片当前选中的支付方式，点放大不用再经过赞助介绍弹窗 */}
+      <QrZoomModal
+        isOpen={isZoomOpen}
+        onClose={() => setIsZoomOpen(false)}
         initialPayment={paymentType}
+        onPaymentChange={setPaymentType}
       />
     </>
   );

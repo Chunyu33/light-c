@@ -1,8 +1,9 @@
 // ============================================================================
 // 支持作者弹窗
 //
-// 侧边栏爱心图标和「设置 - 意见反馈 - 支持作者」共用这一个弹窗，
-// 二维码、支付方式切换、放大预览只有这一份实现。
+// 侧边栏爱心图标点开的是这个弹窗（赞助介绍 + 赞赏码）。
+// 设置页「支持作者」卡片不再打开它，点二维码直接走放大预览 `QrZoomModal`；
+// 两个弹窗共用 `PaymentSwitch` 的支付方式切换。
 //
 // 标题和设置页卡片共用 `supportTitle`（值统一为「赞助」）：侧边栏悬停写「赞助 LightC」，
 // 点进来标题是「赞助」，从设置页点开也是同一个词，不用在一件事上出现三种叫法。
@@ -20,8 +21,8 @@ import wechatQr from '../assets/r_wechat_qr.jpg';
 import alipayQr from '../assets/r_alipay_qr.jpg';
 import { MODAL_BACKDROP_MOTION, MODAL_CARD_MOTION } from '../utils/modalMotion';
 import { SponsorListEntry } from './SponsorListEntry';
-
-export type PaymentType = 'wechat' | 'alipay';
+import { PaymentSwitch, type PaymentType } from './PaymentSwitch';
+import { QrZoomButton, QrZoomModal } from './QrZoomModal';
 
 /**
  * 弹窗里赞赏码的尺寸（像素）。
@@ -32,12 +33,6 @@ export type PaymentType = 'wechat' | 'alipay';
  * 码缩到 96px 以下就扫不动了。
  */
 const QR_MODAL_SIZE = 200;
-
-/** 支付方式元数据：颜色与文案只在这里定义，所有入口共用 */
-export const PAYMENT_OPTIONS: { type: PaymentType; activeClass: string; labelKey: string }[] = [
-  { type: 'wechat', activeClass: 'bg-[#07C160]', labelKey: 'wechat' },
-  { type: 'alipay', activeClass: 'bg-[#1677FF]', labelKey: 'alipay' },
-];
 
 interface SupportModalProps {
   isOpen: boolean;
@@ -52,12 +47,19 @@ export function SupportModal({ isOpen, onClose, initialPayment = 'wechat', versi
   const { t } = useTranslation('common');
   const [paymentType, setPaymentType] = useState<PaymentType>(initialPayment);
   const [isTransitioning, setIsTransitioning] = useState(false);
+  // 二维码放大预览：压在本弹窗之上，单独持有开关状态
+  const [isZoomOpen, setIsZoomOpen] = useState(false);
 
-  // 每次打开都对齐到调用方的选择：设置页卡片上切到支付宝后点开，
+  // 每次打开都对齐到调用方的选择：上次在设置卡片切到支付宝后点开，
   // 弹窗还停在微信会让人以为切换没生效。
   useEffect(() => {
     if (isOpen) setPaymentType(initialPayment);
   }, [isOpen, initialPayment]);
+
+  // 本弹窗被关闭时一并收起放大视图，避免下次打开时放大层还挂在上面
+  useEffect(() => {
+    if (!isOpen) setIsZoomOpen(false);
+  }, [isOpen]);
 
   // 切换支付方式时先淡出再换图：直接换 src 会瞬间跳变，观感生硬
   const handlePaymentChange = (type: PaymentType) => {
@@ -69,20 +71,21 @@ export function SupportModal({ isOpen, onClose, initialPayment = 'wechat', versi
     }, 150);
   };
 
-  // ESC 关闭。只在打开时挂监听，避免常驻。
+  // ESC 关闭。只在打开且放大视图没弹出来时挂监听：放大视图盖在上面时，
+  // ESC 应该先关放大视图，不能把下面的赞助弹窗一起关掉。
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || isZoomOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, isZoomOpen, onClose]);
 
   const qrAlt = paymentType === 'wechat' ? t('wechatQr') : t('alipayQr');
   const qrSrc = paymentType === 'wechat' ? wechatQr : alipayQr;
 
-  return createPortal(
+  const modal = createPortal(
     <AnimatePresence>
       {isOpen && (
         <motion.div
@@ -116,35 +119,20 @@ export function SupportModal({ isOpen, onClose, initialPayment = 'wechat', versi
                 垂直居中又让左右两边的留白形状不一样，怎么调都别扭。
                 单列没有这个对齐问题，宽度也收回到 24em，不显空。 */}
             <div className="flex flex-col items-center">
-              <div
-                style={{ width: QR_MODAL_SIZE, height: QR_MODAL_SIZE }}
-                className="overflow-hidden rounded-xl border border-[var(--border-color)] bg-white"
-              >
-                <img
-                  src={qrSrc}
-                  alt={qrAlt}
-                  className={`h-full w-full object-contain transition-opacity duration-150 ${
-                    isTransitioning ? 'opacity-0' : 'opacity-100'
-                  }`}
-                />
-              </div>
+              {/* 二维码 + 底部「点击放大」说明条合为一张卡片，点开独立的大图预览弹窗 */}
+              <QrZoomButton
+                src={qrSrc}
+                alt={qrAlt}
+                size={QR_MODAL_SIZE}
+                fading={isTransitioning}
+                onClick={() => setIsZoomOpen(true)}
+              />
 
-              <div className="mt-[0.71em] inline-flex rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-1">
-                {PAYMENT_OPTIONS.map((option) => (
-                  <button
-                    key={option.type}
-                    type="button"
-                    onClick={() => handlePaymentChange(option.type)}
-                    className={`rounded-lg px-4 py-1.5 text-xs font-medium transition-all duration-200 ${
-                      paymentType === option.type
-                        ? `${option.activeClass} text-white shadow-sm`
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {t(option.labelKey)}
-                  </button>
-                ))}
-              </div>
+              <PaymentSwitch
+                value={paymentType}
+                onChange={handlePaymentChange}
+                className="mt-[0.71em]"
+              />
 
               {/* 两句各占一行：交给 i18next 自动折行会在中英日之间断得位置都不一样，
                   这里用 <br> 固定骨架，四语言都呈现"一句用途 + 一句自愿"。
@@ -172,5 +160,19 @@ export function SupportModal({ isOpen, onClose, initialPayment = 'wechat', versi
       )}
     </AnimatePresence>,
     document.body
+  );
+
+  // 放大视图自己 portal 到 body（层级比本弹窗高），在预览里切支付方式后同步回本弹窗，
+  // 这样关掉预览看到的还是刚选的那个码。
+  return (
+    <>
+      {modal}
+      <QrZoomModal
+        isOpen={isZoomOpen}
+        onClose={() => setIsZoomOpen(false)}
+        initialPayment={paymentType}
+        onPaymentChange={setPaymentType}
+      />
+    </>
   );
 }
