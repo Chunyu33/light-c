@@ -72,6 +72,7 @@ import { getModuleActions } from './moduleActionRegistry';
 import type { AiDeleteOutcome, AiDeleteTargetSummary } from './moduleActionRegistry';
 import { formatReadPage } from './useAiModuleBridge';
 import { clearAiAsk, useAiAskRequest } from './aiAsk';
+import { useBallPosition } from './useBallPosition';
 import { notifyAiConfigChanged, subscribeAiConfig } from './aiConfigSignal';
 import { isStreamAbortedError, SendAbort, StreamAbortedError } from './sendAbort';
 import { useToast } from '../Toast';
@@ -1318,6 +1319,23 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
     setIsOpen((previous) => !previous);
   }, []);
 
+  // 悬浮球的拖拽/贴边/持久化全在 hook 里，这里只把「点击要做什么」注进去。
+  // 面板位置不跟着球走（Evan 明确要求），所以 hook 不碰面板那一半。
+  const {
+    positionStyle: ballPositionStyle,
+    isDragging: isBallDragging,
+    handleClick: handleBallClick,
+    handlePointerDown: handleBallPointerDown,
+    handlePointerMove: handleBallPointerMove,
+    handlePointerUp: handleBallPointerUp,
+    handlePointerCancel: handleBallPointerCancel,
+  } = useBallPosition(handleToggle);
+
+  // "AI" 小气泡只在鼠标悬停时出现：一直挂着会挡住列表右侧的操作图标。
+  // 不做「点击后展示两秒」—— 点击球会直接开面板、球随即卸载，气泡没机会展示；
+  // 而且鼠标还停在球上时定时消失会很突兀，hover 本身就是临时的。
+  const [isBallHovered, setIsBallHovered] = useState(false);
+
   // 模块里的「咨询 AI 助手」按钮 → 打开面板并直接发送，用户不用再打一遍。
   // 用 id 去重：同一个问题连点两次也要能触发两次，但又不能被重建的 handleSend 重复触发。
   const askRequest = useAiAskRequest();
@@ -1421,47 +1439,47 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
           /* 悬停/按下的缩放交给 framer-motion（不再写 CSS 的 hover:scale-*，否则两者会打架） */
           whileHover={{ scale: 1.06 }}
           whileTap={{ scale: 0.94 }}
-          onClick={handleToggle}
+          /* 气泡的显隐只跟着悬停走，拖拽时由下面的条件强制收起 */
+          onHoverStart={() => setIsBallHovered(true)}
+          onHoverEnd={() => setIsBallHovered(false)}
+          /* 拖拽尾巴由 hook 吞掉，不会误开面板 */
+          onClick={handleBallClick}
+          onPointerDown={handleBallPointerDown}
+          onPointerMove={handleBallPointerMove}
+          onPointerUp={handleBallPointerUp}
+          onPointerCancel={handleBallPointerCancel}
+          /* 定位（贴边 / 纵坐标 / 默认垂直居中）全由 useBallPosition 给内联样式，
+             这里只留 fixed 与外观：不再写任何定位类，也不写 transform ——
+             framer-motion 会往同一元素写 inline transform，两处 transform 必然打架。 */
+          style={ballPositionStyle}
           title={t('ballTitle')}
           aria-label={t('ballTitle')}
-          /* 贴右边缘、**垂直居中**。
-             原来压在右下角（回到顶部按钮上方），那儿正好压着各行的右侧操作图标：
-             既挡视线，又不好点 —— 列表整列图标都在那个位置。
-             竖直居中之后，右侧这一带始终没有内容。
-
-             ⚠️ 居中刻意**不用 transform**（既不是 Tailwind 的 -translate-y-1/2，
-             也不是 framer-motion 的 style={{ y }}）：
-             这个元素同时还在用 framer-motion 做 scale 动画，而它会往同一个元素写
-             inline transform —— 两处都要写 transform 必然打架，谁赢取决于执行顺序。
-             改成「上下都贴 0 + margin auto」这种纯盒模型居中，跟 transform 完全无关，
-             不管外面怎么写动画都不会错位。 */
-          className="glass-item fixed right-5 top-0 bottom-0 my-auto z-40 flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--brand-green)] shadow-lg"
+          /* touch-none 阻止触屏手势抢走 pointer 事件，否则拖两下页面先滚了 */
+          className={`glass-item fixed z-40 flex h-11 w-11 touch-none items-center justify-center rounded-full border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--brand-green)] shadow-lg ${
+            isBallDragging ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
         >
-          {/* 上方的小气泡：光一个图标，新用户不知道这是干什么的。
-              动画拆成两层 —— 外层负责"冒出来"（只跑一次），内层负责缓慢浮动（循环）。
-              合成一层写会有个坑：关键帧循环时会跳回起始位移，看起来像在抽搐。
-
-              居中同样**不用 transform**：外层是 motion 元素（要做 scale/y 动画），
-              跟球的理由一样，交给「左右都贴 0 + margin auto + w-fit」更稳。 */}
-          <motion.span
-            aria-hidden="true"
-            initial={{ opacity: 0, scale: 0.7, y: 6 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            transition={{ delay: 0.25, type: 'spring', stiffness: 320, damping: 20 }}
-            className="pointer-events-none absolute bottom-full left-0 right-0 mx-auto mb-2 w-fit"
-          >
-            <motion.span
-              animate={{ y: [0, -3, 0] }}
-              transition={{ duration: 2.4, repeat: Infinity, ease: 'easeInOut' }}
-              className="relative block rounded-lg border border-[var(--brand-green-20)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.72rem] font-medium leading-4 text-[var(--brand-green)] shadow-sm"
-            >
-              {t('ballBadge')}
-              {/* 指向小球的小尖角：一个旋转 45° 的方块，只留底边与右边，
-                  正好拼出朝下的三角，而且边框颜色与气泡一致（两层三角那种写法太啰嗦）。
-                  这一层不是 motion 元素，所以这里用 translate 居中不会被覆盖。 */}
-              <span className="absolute left-1/2 top-full h-1.5 w-1.5 -translate-x-1/2 -translate-y-[0.21rem] rotate-45 border-b border-r border-[var(--brand-green-20)] bg-[var(--bg-elevated)]" />
-            </motion.span>
-          </motion.span>
+          {/* 上方的小气泡：只在悬停时出现，不再一直挂着占地方。
+              居中不用 transform：motion 元素自己会写 inline transform，
+              交给「左右都贴 0 + margin auto + w-fit」更稳。 */}
+          <AnimatePresence>
+            {isBallHovered && !isBallDragging && (
+              <motion.span
+                aria-hidden="true"
+                initial={{ opacity: 0, scale: 0.7, y: 6 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.7, y: 6 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="pointer-events-none absolute bottom-full left-0 right-0 mx-auto mb-2 w-fit"
+              >
+                <span className="relative block rounded-lg border border-[var(--brand-green-20)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.72rem] font-medium leading-4 text-[var(--brand-green)] shadow-sm">
+                  {t('ballBadge')}
+                  {/* 指向小球的小尖角：旋转 45° 的方块只留底边与右边，拼出朝下三角。 */}
+                  <span className="absolute left-1/2 top-full h-1.5 w-1.5 -translate-x-1/2 -translate-y-[0.21rem] rotate-45 border-b border-r border-[var(--brand-green-20)] bg-[var(--bg-elevated)]" />
+                </span>
+              </motion.span>
+            )}
+          </AnimatePresence>
           {/* 图标要比别处大一号：这个 SVG 的 viewBox 是 24 格，但图形本身只占
               中间一带（左右各让出 4 格、底部让出 6 格），所以 h-5 渲染出来
               可见的机器人还不到 14px，放在 44px 的圆里显得很空。

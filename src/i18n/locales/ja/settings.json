@@ -39,6 +39,7 @@
     "section": "AI アシスタント",
     "enableEntry": "AI アシスタントの入口を表示",
     "enableEntryDesc": "オフにすると右下のフローティングボタンとリスト内の AI アイコンが非表示になります。設定済みのプロバイダーとキーは保持されます。",
+    "resetBallPosition": "フローティングボタンの位置を初期化",
     "provider": "プロバイダー",
     "profileName": "名前",
     "profileNameDesc": "サービス一覧に表示される名前です。分かりやすい名前に変更できます。空欄ならサービス名になります",

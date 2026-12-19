@@ -25,6 +25,7 @@ import {
 } from '../../api/ai';
 import { openInFolder, pickFolderDialog } from '../../api/commands';
 import { notifyAiConfigChanged, subscribeAiConfig } from '../ai/aiConfigSignal';
+import { resetBallPosition } from '../ai/useBallPosition';
 import { CONTEXT_WINDOW_TIERS, contextWindowLabel } from '../ai/aiHistory';
 import { ConfirmDialog } from '../ConfirmDialog';
 import type { AiProviderPreset, AiPublicConfig } from '../../types/ai';
@@ -650,6 +651,15 @@ export function AiSettings() {
           <div className="min-w-0">
             <p className="text-sm font-medium text-[var(--text-primary)]">{t('aiAssistant.enableEntry')}</p>
             <p className="mt-1 text-xs text-[var(--text-muted)]">{t('aiAssistant.enableEntryDesc')}</p>
+            {/* 球拖走后不用一点点拖回去。位置存在 localStorage，与设置页不共享状态 ——
+                调用 hook 导出的函数清掉存储并广播，悬浮球自己回到右侧居中。 */}
+            <button
+              type="button"
+              onClick={resetBallPosition}
+              className="mt-1.5 text-xs text-[var(--brand-green)] transition-opacity hover:opacity-80"
+            >
+              {t('aiAssistant.resetBallPosition')}
+            </button>
           </div>
           <Switch
             checked={settings.aiAssistantEnabled}

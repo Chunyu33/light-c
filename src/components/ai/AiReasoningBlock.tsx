@@ -59,7 +59,7 @@ export function AiReasoningBlock({ text, thinking }: AiReasoningBlockProps) {
       {expanded ? (
         <div
           ref={contentRef}
-          className="mt-1 max-h-[12em] overflow-y-auto whitespace-pre-wrap break-words border-l-2 border-[var(--border-color)] pl-2 text-xs leading-relaxed text-[var(--text-muted)]"
+          className="mt-1 max-h-[12em] select-text overflow-y-auto whitespace-pre-wrap break-words border-l-2 border-[var(--border-color)] pl-2 text-xs leading-relaxed text-[var(--text-muted)]"
         >
           {text}
         </div>

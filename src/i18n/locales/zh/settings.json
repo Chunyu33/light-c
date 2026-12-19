@@ -39,6 +39,7 @@
     "section": "AI 助手",
     "enableEntry": "显示 AI 助手入口",
     "enableEntryDesc": "关闭后隐藏右下角悬浮球和各列表里的 AI 按钮，已配置的服务商和密钥会保留。",
+    "resetBallPosition": "恢复悬浮球默认位置",
     "provider": "服务商",
     "profileName": "名称",
     "profileNameDesc": "显示在服务商列表里的名字，可以改成自己好认的，留空则用服务商名",

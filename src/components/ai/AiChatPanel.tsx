@@ -665,7 +665,7 @@ export function AiChatPanel({
               {streamingText ? (
                 /* 流式过程中的气泡必须与落定后的**同一个底色**：
                    否则回答结束的一瞬间气泡会变一次色，很跳。 */
-                <div className="min-w-0 max-w-full whitespace-pre-wrap break-words rounded-xl bg-[var(--ai-bubble-bg)] px-2.5 py-1.5 text-sm leading-relaxed text-[var(--text-primary)]">
+                <div className="min-w-0 max-w-full select-text whitespace-pre-wrap break-words rounded-xl bg-[var(--ai-bubble-bg)] px-2.5 py-1.5 text-sm leading-relaxed text-[var(--text-primary)]">
                   {renderMarkdown(streamingText)}
                   {/* 光标：暗示还在继续输出 */}
                   <span className="ml-0.5 inline-block h-3 w-1 translate-y-0.5 animate-pulse bg-[var(--brand-green)]" />

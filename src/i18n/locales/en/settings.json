@@ -39,6 +39,7 @@
     "section": "AI assistant",
     "enableEntry": "Show AI assistant entry",
     "enableEntryDesc": "Turn off to hide the floating button and the AI icons in lists. Configured providers and keys are kept.",
+    "resetBallPosition": "Reset floating button position",
     "provider": "Provider",
     "profileName": "Name",
     "profileNameDesc": "Shown in the provider list. Use any label you like; leave it empty to use the provider name",

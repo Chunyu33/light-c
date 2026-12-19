@@ -41,3 +41,12 @@ code {
   user-select: text;
   -webkit-user-select: text;
 }
+
+/* AI 对话内容必须能拖选复制：上面的全局 * 给**每个**元素都显式设了 none，
+   气泡自身的 select-text 只覆盖它自己，里面的 Markdown 节点（p/strong/code…）
+   仍被挡住。这里让带 select-text 的气泡内整棵子树重新可选；范围限定在 .ai-panel，
+   不影响应用其余区域的"原生桌面"观感。 */
+.ai-panel .select-text * {
+  user-select: text;
+  -webkit-user-select: text;
+}
