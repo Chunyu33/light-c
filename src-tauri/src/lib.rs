@@ -231,6 +231,8 @@ pub fn run() {
             save_ai_summary,
             clear_ai_module_session,
             clear_ai_session,
+            // 隐藏调试入口（标题栏 logo 连点三下）
+            open_devtools,
         ])
         .run(context)
         .expect("启动应用程序时发生错误");

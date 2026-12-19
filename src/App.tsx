@@ -12,6 +12,7 @@ import {
   WelcomeModal, 
   shouldShowWelcome,
   UpdateModal,
+  DebugModal,
   DashboardHeader,
   SplashScreen,
   // Footer,
@@ -57,6 +58,8 @@ function DashboardContent() {
   const [showSettings, setShowSettings] = useState(false);
   // 欢迎弹窗状态
   const [showWelcome, setShowWelcome] = useState(() => shouldShowWelcome());
+  // 隐藏 Debug 弹窗：标题栏 logo 连点三下才打开，生产包同样保留
+  const [isDebugOpen, setIsDebugOpen] = useState(false);
   // 模块实例常驻挂载，切换菜单只改可见性，扫描结果和本地状态才能保留。
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [visibleModuleId, setVisibleModuleId] = useState(settings.activeModuleId);
@@ -91,7 +94,10 @@ function DashboardContent() {
       className="h-screen flex flex-col bg-[var(--bg-base)] overflow-hidden select-none"
     >
       {/* 自定义标题栏 */}
-      <TitleBar onSettingsClick={() => setShowSettings(true)} />
+      <TitleBar
+        onSettingsClick={() => setShowSettings(true)}
+        onDebugClick={() => setIsDebugOpen(true)}
+      />
 
       {/* 顶部统计栏 */}
       <DashboardHeader 
@@ -108,6 +114,9 @@ function DashboardContent() {
 
       {/* 自动更新检查弹窗 */}
       <UpdateModal autoCheck={true} />
+
+      {/* 隐藏 Debug 弹窗：平时不显示，标题栏 logo 连点三下唤出 */}
+      <DebugModal isOpen={isDebugOpen} onClose={() => setIsDebugOpen(false)} />
 
       <BackToTopButton scrollContainerRef={scrollContainerRef} />
       {/* AI 助手：横向新增的独立浮层，不参与任何模块逻辑。

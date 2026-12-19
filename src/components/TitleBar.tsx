@@ -9,15 +9,20 @@ import { useTranslation } from 'react-i18next';
 
 interface TitleBarProps {
   onSettingsClick: () => void;
+  /** 标题栏 logo 连点三下的隐藏入口 */
+  onDebugClick: () => void;
 }
 
 const DRAG_START_THRESHOLD = 4;
+/** logo 连点的时间窗：超过就重新计数，避免隔很久的三次误触发 */
+const DEBUG_CLICK_WINDOW_MS = 630;
 
-export function TitleBar({ onSettingsClick }: TitleBarProps) {
+export function TitleBar({ onSettingsClick, onDebugClick }: TitleBarProps) {
   const { t } = useTranslation('ui');
   const { t: commonT } = useTranslation('common');
   const [isMaximized, setIsMaximized] = useState(false);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const debugClicksRef = useRef({ count: 0, timer: 0 });
   const appWindowRef = useRef(getCurrentWindow());
   const appWindow = appWindowRef.current;
 
@@ -106,6 +111,22 @@ export function TitleBar({ onSettingsClick }: TitleBarProps) {
     handleMaximize();
   };
 
+  /** logo 连点三下唤出隐藏 Debug 弹窗；每次都阻断冒泡，免得被标题栏双击最大化抢走。 */
+  const handleLogoClick = (event: React.MouseEvent<HTMLImageElement>) => {
+    event.stopPropagation();
+    const state = debugClicksRef.current;
+    window.clearTimeout(state.timer);
+    state.count += 1;
+    if (state.count >= 3) {
+      state.count = 0;
+      onDebugClick();
+      return;
+    }
+    state.timer = window.setTimeout(() => {
+      state.count = 0;
+    }, DEBUG_CLICK_WINDOW_MS);
+  };
+
   return (
     <div 
       className="h-10 glass-chrome glass-header-top bg-[var(--bg-card)] border-b border-[var(--border-color)] flex items-center justify-between shrink-0 select-none"
@@ -120,7 +141,16 @@ export function TitleBar({ onSettingsClick }: TitleBarProps) {
         {/* 用项目真实 logo。之前是「绿底 + C: 文字 + rounded-lg」拼出来的近似品，
             圆角 33%（8/24）和 logo 自身的 18.75%（rx 96/512）对不上，看起来比真 logo 圆。
             logo 自带底色和圆角，这里只控制尺寸。 */}
-        <img src="/logo.svg" alt="" aria-hidden="true" className="h-6 w-6 shrink-0 object-contain" />
+        <img
+          src="/logo.svg"
+          alt=""
+          aria-hidden="true"
+          /* 标记为窗口控件：标题栏的拖拽/双击最大化都会跳过它 */
+          data-window-control
+          onClick={handleLogoClick}
+          onDoubleClick={(event) => event.stopPropagation()}
+          className="h-6 w-6 shrink-0 cursor-default object-contain"
+        />
         <span className="text-sm font-semibold text-[var(--text-primary)]">LightC</span>
       </div>
 

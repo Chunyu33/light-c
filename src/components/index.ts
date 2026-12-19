@@ -24,6 +24,7 @@ export type { ToastType, ToastItem } from './Toast';
 export { PageTransition } from './PageTransition';
 export { WelcomeModal, shouldShowWelcome, resetWelcomeState } from './WelcomeModal';
 export { UpdateModal } from './UpdateModal';
+export { DebugModal } from './DebugModal';
 export { ModuleCard } from './ModuleCard';
 export { DashboardHeader } from './DashboardHeader';
 export { SplashScreen } from './SplashScreen';

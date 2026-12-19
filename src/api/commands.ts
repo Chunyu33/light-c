@@ -38,6 +38,11 @@ export async function getDistributionChannel(): Promise<DistributionChannel> {
   return invoke<DistributionChannel>('get_distribution_channel');
 }
 
+/** 打开开发者工具：标题栏 logo 连点三下的隐藏 Debug 入口，正式包同样可用。 */
+export async function openDevtools(): Promise<void> {
+  await invoke('open_devtools');
+}
+
 export interface StorageLocationInfo {
   distribution_channel: DistributionChannel;
   config_directory: string;
