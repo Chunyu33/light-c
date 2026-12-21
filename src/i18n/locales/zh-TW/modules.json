@@ -133,6 +133,7 @@
     "safetyDesc": "系統會自動檢查資料夾是否包含可執行檔案（.exe/.dll/.sys），如發現將跳過並標記為“需人工稽核”，確保不會誤刪正在使用的軟體。",
     "understood": "我已瞭解，繼續",
     "completed": "深度清理完成",
+    "reviewRequiredTitle": "部分檔案需人工稽核",
     "successDeleted": "成功刪除",
     "manualReview": "需人工稽核",
     "manualReviewDesc": "以下資料夾包含可執行檔案，可能是正在使用的軟體，請手動確認後刪除：",

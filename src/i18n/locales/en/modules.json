@@ -109,6 +109,7 @@
     "safetyDesc": "Folders are checked for executable files (.exe/.dll/.sys). Matches are skipped and marked for manual review to avoid deleting software that may still be in use.",
     "understood": "I understand, continue",
     "completed": "Deep cleanup complete",
+    "reviewRequiredTitle": "Some files need manual review",
     "successDeleted": "Deleted successfully",
     "manualReview": "Manual review",
     "manualReviewDesc": "These folders contain executable files and may belong to software still in use. Review them manually:",

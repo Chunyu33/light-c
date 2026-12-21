@@ -118,6 +118,7 @@
     "safetyDesc": "系统会自动检查文件夹是否包含可执行文件（.exe/.dll/.sys），如发现将跳过并标记为“需人工审核”，确保不会误删正在使用的软件。",
     "understood": "我已了解，继续",
     "completed": "深度清理完成",
+    "reviewRequiredTitle": "部分文件需人工审核",
     "successDeleted": "成功删除",
     "manualReview": "需人工审核",
     "manualReviewDesc": "以下文件夹包含可执行文件，可能是正在使用的软件，请手动确认后删除：",

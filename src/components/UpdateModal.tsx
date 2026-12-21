@@ -20,7 +20,6 @@ import { getVersion } from '@tauri-apps/api/app';
 import { useToast } from './Toast';
 import { PortableUpdateDialog } from './settings/PortableUpdateDialog';
 import { registerPortableUpdateDebugTrigger } from '../utils/portableUpdateDebug';
-import { PREVIEW_UPDATE_EVENT } from '../utils/debugEvents';
 import { getDistributionChannel, type DistributionChannel } from '../api/commands';
 import { getOfficialDownloadConfig } from '../utils/downloadConfig';
 import {
@@ -108,8 +107,6 @@ export function UpdateModal({ autoCheck = true }: UpdateModalProps) {
   const { t } = useTranslation('common');
   const { t: uiT } = useTranslation('ui');
   const [isOpen, setIsOpen] = useState(false);
-  /** 隐藏 Debug 入口的预览态：确认键不能真的下载安装 */
-  const [isPreview, setIsPreview] = useState(false);
   const [status, setStatus] = useState<UpdateStatus>('checking');
   const [update, setUpdate] = useState<Update | null>(null);
   const [currentVersion, setCurrentVersion] = useState('');
@@ -372,48 +369,8 @@ export function UpdateModal({ autoCheck = true }: UpdateModalProps) {
     requestAnimationFrame(() => setIsVisible(true));
   }, []);
 
-  // 隐藏 Debug 入口的样式预览：版本走真实 updater 查询（只读 GitHub latest.json，
-  // 不下载不安装）。查完再弹窗 —— 先弹再查会让用户看到 v... 这种占位符，
-  // 看起来像没检测到版本号。拿不到就干脆不显示版本号，通过 toast 说明，
-  // 绝不塞假数字骗人。
-  // 预览态下确认键只关闭 + 提示（见 handlePreviewOnly），避免看样式时误装更新。
-  useEffect(() => {
-    const handler = async () => {
-      setIsPreview(true);
-      showToast({ type: 'info', title: t('checkingUpdates') });
-      try {
-        const result = await check();
-        if (result) {
-          setUpdate(result);
-        } else {
-          // 远端没有更新的版本：没有新版本号可显示，留空并通过 toast 说明
-          setUpdate({ version: '' } as unknown as Update);
-          showToast({
-            type: 'info',
-            title: uiT('upToDate'),
-            description: uiT('upToDateDesc', { version: currentVersion }),
-          });
-        }
-      } catch (error) {
-        console.error('预览时查询最新版本失败:', error);
-        // 没查到就不显示版本号那行，toast 里已经说明了失败原因
-        setUpdate({ version: '' } as unknown as Update);
-        showToast({
-          type: 'warning',
-          title: uiT('updateFailed'),
-          description: uiT('updateErrorNetwork'),
-        });
-      }
-      setStatus('available');
-      openModal();
-    };
-    window.addEventListener(PREVIEW_UPDATE_EVENT, handler);
-    return () => window.removeEventListener(PREVIEW_UPDATE_EVENT, handler);
-  }, [currentVersion, openModal, showToast, t, uiT]);
-
   /** 关闭弹窗：先播放退场动画，动画结束（与 modal-content-out 时长对齐）后再卸载。 */
   const closeModal = () => {
-    setIsPreview(false);
     setIsVisible(false);
     // 280ms 是入场动画时长，退场固定 185ms；这里取 200ms 与既有的 ConfirmDialog 一致。
     setTimeout(() => {
@@ -424,16 +381,6 @@ export function UpdateModal({ autoCheck = true }: UpdateModalProps) {
 
   // 关闭模态框（供按钮与遮罩复用）
   const handleClose = closeModal;
-
-  /** 预览态的确认键：只关闭并说明，绝不触发真实下载安装。 */
-  const handlePreviewOnly = () => {
-    closeModal();
-    showToast({
-      type: 'info',
-      title: t('updateAvailable'),
-      description: uiT('debugPreviewUpdateDesc'),
-    });
-  };
 
   // 重试（沿用上次的触发来源）
   const handleRetry = () => {
@@ -542,7 +489,7 @@ export function UpdateModal({ autoCheck = true }: UpdateModalProps) {
                   {t('later')}
                 </button>
                 <button
-                  onClick={isPreview ? handlePreviewOnly : handleDownloadAndInstall}
+                  onClick={handleDownloadAndInstall}
                   className="flex flex-1 items-center justify-center gap-[0.43em] rounded-[0.71em] bg-[var(--brand-green)] px-[1em] py-[0.64em] text-[0.86em] font-semibold text-white transition-colors hover:bg-[var(--brand-green-hover)]"
                 >
                   <Download className="h-[0.86em] w-[0.86em]" />

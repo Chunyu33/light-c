@@ -8,10 +8,9 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bug, Code2, Bell, X } from 'lucide-react';
+import { Bug, Code2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { openDevtools } from '../api/commands';
-import { PREVIEW_UPDATE_EVENT } from '../utils/debugEvents';
 import { useToast } from './Toast';
 
 interface DebugModalProps {
@@ -55,12 +54,6 @@ export function DebugModal({ isOpen, onClose }: DebugModalProps) {
     }
   };
 
-  const handlePreviewUpdate = () => {
-    // 只让 UpdateModal 用假版本渲染一次，不查网络、不下载
-    window.dispatchEvent(new Event(PREVIEW_UPDATE_EVENT));
-    onClose();
-  };
-
   return createPortal(
     <div className="fixed inset-0 z-[10060] flex items-center justify-center">
       <div
@@ -101,18 +94,6 @@ export function DebugModal({ isOpen, onClose }: DebugModalProps) {
             <span className="min-w-0">
               <span className="block text-[0.86em] font-medium text-[var(--text-primary)]">{t('debugOpenDevtools')}</span>
               <span className="mt-[0.14em] block text-[0.79em] text-[var(--text-muted)]">{t('debugOpenDevtoolsDesc')}</span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handlePreviewUpdate}
-            className="flex w-full items-center gap-[0.86em] rounded-[0.71em] border border-[var(--border-default)] bg-[var(--bg-main)] px-[1em] py-[0.86em] text-left transition-colors hover:bg-[var(--bg-hover)]"
-          >
-            <Bell className="h-[1.14em] w-[1.14em] shrink-0 text-[var(--brand-green)]" />
-            <span className="min-w-0">
-              <span className="block text-[0.86em] font-medium text-[var(--text-primary)]">{t('debugPreviewUpdate')}</span>
-              <span className="mt-[0.14em] block text-[0.79em] text-[var(--text-muted)]">{t('debugPreviewUpdateDesc')}</span>
             </span>
           </button>
         </div>

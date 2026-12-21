@@ -54,8 +54,6 @@
   "debugClose": "關閉",
   "debugOpenDevtools": "開啟開發者工具",
   "debugOpenDevtoolsDesc": "等同 F12，正式版同樣可用",
-  "debugPreviewUpdate": "預覽更新提醒",
-  "debugPreviewUpdateDesc": "只預覽彈窗樣式，不會真的檢查或安裝更新",
   "debugDevtoolsFailed": "開啟開發者工具失敗",
   "moreTools": "更多實用工具",
   "toolIcon": "圖示",

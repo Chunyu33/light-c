@@ -93,7 +93,6 @@ export function LeftoversModule({ isPageActive = true }: ModuleRenderProps) {
 
   // 深度清理（永久删除）相关状态
   const [showDeepCleanWarning, setShowDeepCleanWarning] = useState(false); // 首次深度清理警告
-  const [showDeepCleanConfirm, setShowDeepCleanConfirm] = useState(false); // 深度清理确认
   const [deepCleanResult, setDeepCleanResult] = useState<PermanentDeleteResult | null>(null); // 深度清理结果
   const [showDeepCleanResult, setShowDeepCleanResult] = useState(false); // 显示深度清理结果
   const [whitelistEntries, setWhitelistEntries] = useState<LeftoverWhitelistEntry[]>([]);
@@ -476,12 +475,6 @@ export function LeftoversModule({ isPageActive = true }: ModuleRenderProps) {
     setShowDeepCleanWarning(true);
   }, [selectedPaths]);
 
-  // 确认深度清理警告后显示最终确认
-  const handleDeepCleanWarningConfirm = useCallback(() => {
-    setShowDeepCleanWarning(false);
-    setShowDeepCleanConfirm(true);
-  }, []);
-
   // 执行深度清理（永久删除）
   const handleDeepClean = useCallback(async () => {
     if (selectedPaths.size === 0) return;
@@ -491,7 +484,6 @@ export function LeftoversModule({ isPageActive = true }: ModuleRenderProps) {
     setDeleteErrors([]);
     setDeleteFailedPaths([]);
     setShowErrorDetails(false);
-    setShowDeepCleanConfirm(false);
 
     try {
       const paths = Array.from(selectedPaths);
@@ -537,6 +529,13 @@ export function LeftoversModule({ isPageActive = true }: ModuleRenderProps) {
       setIsDeleting(false);
     }
   }, [selectedPaths, applyDeletedPaths, triggerHealthRefresh, showToast, moduleT]);
+
+  // 警告弹窗里点「我已了解，继续」就是最终确认，不再多弹一层确认框。
+  // 警告正文已写明「不可恢复」，再问一次只会让人觉得流程冗长。
+  const handleDeepCleanWarningConfirm = useCallback(() => {
+    setShowDeepCleanWarning(false);
+    void handleDeepClean();
+  }, [handleDeepClean]);
 
   // 切换选择
   const toggleSelect = useCallback((path: string) => {
@@ -1231,19 +1230,6 @@ export function LeftoversModule({ isPageActive = true }: ModuleRenderProps) {
         document.body
       )}
 
-      {/* 深度清理最终确认弹窗 */}
-      <ConfirmDialog
-        isOpen={showDeepCleanConfirm}
-        onCancel={() => setShowDeepCleanConfirm(false)}
-        onConfirm={handleDeepClean}
-        title={t('confirmPermanentCleanup')}
-        description={moduleT('leftovers.confirmDesc', { count: selectedPaths.size, size: formatSize(selectedSize) })}
-        warning={t('permanentCleanupWarning')}
-        confirmText={t('permanentDelete')}
-        cancelText={t('cancel')}
-        isDanger={true}
-      />
-
       {/* 强制删除确认：从结果弹窗里的「需人工审核」发起，只在用户明确选择后才走这里 */}
       <ConfirmDialog
         isOpen={forceTargets.length > 0}
@@ -1303,8 +1289,10 @@ function DeepCleanResultModal({
   // 获取失败的项目
   const failedItems = result.details.filter(d => !d.success && !d.needs_manual_review && !d.marked_for_reboot);
 
+  /** 有「需人工审核」时整个弹窗按风险提示呈现，不能报「清理完成」 */
+  const hasReviewItems = reviewItems.length > 0;
   // 底部是否要出「强制删除」：有审核项、且父组件提供了处理入口
-  const canForceDelete = Boolean(onForceDelete) && reviewItems.length > 0;
+  const canForceDelete = Boolean(onForceDelete) && hasReviewItems;
 
   // 获取失败原因的友好描述
   const getFailureReason = (detail: typeof result.details[0]): string => {
@@ -1339,13 +1327,18 @@ function DeepCleanResultModal({
       {/* 尺寸统一用 em：body 继承 :root 字号，弹窗随全局字号设置缩放，30em ≈ 420px。
           高度叠加视口约束：只写 57.14em 时窗口高度低于 832px 就会上下溢出，头部与底栏被切掉。 */}
       <div className={`relative bg-[var(--bg-card)] rounded-2xl p-[1.43em] glass-dialog shadow-2xl w-[30em] max-h-[min(57.14em,calc(100vh_-_2em))] overflow-hidden flex flex-col mx-[1em] ${isVisible ? 'modal-content-in' : hasEntered ? 'modal-content-out' : 'opacity-0'}`}>
-        {/* 结果图标 */}
+        {/* 结果图标：有「需人工审核」就按风险提示处理，不能顶着绿色对勾说"完成" */}
         <div className="flex justify-center mb-[1.14em]">
-          <div className={`w-[4.57em] h-[4.57em] rounded-full flex items-center justify-center ${result.success_count > 0
-              ? 'bg-[var(--brand-green)]/10'
-              : 'bg-[var(--color-danger)]/10'
-            }`}>
-            {result.success_count > 0 ? (
+          <div className={`w-[4.57em] h-[4.57em] rounded-full flex items-center justify-center ${
+            hasReviewItems
+              ? 'bg-[var(--color-warning)]/10'
+              : result.success_count > 0
+                ? 'bg-[var(--brand-green)]/10'
+                : 'bg-[var(--color-danger)]/10'
+          }`}>
+            {hasReviewItems ? (
+              <AlertTriangle className="w-[2.29em] h-[2.29em] text-[var(--color-warning)]" />
+            ) : result.success_count > 0 ? (
               <CheckCircle2 className="w-[2.29em] h-[2.29em] text-[var(--brand-green)]" />
             ) : (
               <AlertTriangle className="w-[2.29em] h-[2.29em] text-[var(--color-danger)]" />
@@ -1353,9 +1346,9 @@ function DeepCleanResultModal({
           </div>
         </div>
 
-        {/* 标题 */}
+        {/* 标题：有审核项时如实说"部分文件需人工审核"，别报"清理完成" */}
         <h3 className="text-[1.29em] font-bold text-[var(--text-primary)] text-center mb-[1.14em]">
-          {moduleT('leftovers.completed')}
+          {hasReviewItems ? moduleT('leftovers.reviewRequiredTitle') : moduleT('leftovers.completed')}
         </h3>
 
         {/* 统计信息 - 可滚动区域 */}
@@ -1476,10 +1469,20 @@ function DeepCleanResultModal({
         </div>
 
         {/* 底部操作区。
-            强制删除必须和「确定」并排：它原来挂在「需人工审核」的展开列表末尾，
-            用户不滚动到那里就永远看不到 —— 而没滚动的人恰恰是最需要这个出口的那部分。
-            用危险色描边而不是实心红：确定才是这里的主操作，强制删除是补救路径。 */}
+            有审核项时：左侧灰色「取消」是安全出口，右侧危险色「强制删除」才是主动选择 ——
+            风险提示里放绿色「确定」会让人误以为已经处理好了。
+            没有审核项时：只留一个主题色「确定」正常收尾。 */}
         <div className="flex shrink-0 items-stretch gap-[0.57em]">
+          <button
+            onClick={onClose}
+            className={`min-w-0 rounded-xl px-[1.14em] py-[0.86em] text-[1em] font-medium transition-colors ${
+              canForceDelete
+                ? 'flex-1 bg-[var(--bg-hover)] text-[var(--text-primary)] hover:bg-[var(--bg-active)]'
+                : 'w-full bg-[var(--brand-green)] text-white hover:opacity-90'
+            }`}
+          >
+            {canForceDelete ? t('cancel') : moduleT('leftoversExtra.confirm')}
+          </button>
           {canForceDelete && (
             <button
               type="button"
@@ -1489,12 +1492,6 @@ function DeepCleanResultModal({
               {moduleT('leftoversExtra.forceDelete', { count: reviewItems.length })}
             </button>
           )}
-          <button
-            onClick={onClose}
-            className={`min-w-0 rounded-xl px-[1.14em] py-[0.86em] text-[1em] font-medium bg-[var(--brand-green)] text-white hover:opacity-90 transition-colors ${canForceDelete ? 'flex-1' : 'w-full'}`}
-          >
-            {moduleT('leftoversExtra.confirm')}
-          </button>
         </div>
       </div>
     </div>

@@ -109,6 +109,7 @@
     "safetyDesc": "実行ファイル（.exe/.dll/.sys）を含むフォルダーを検査します。該当する場合はスキップして手動確認に回し、使用中のソフトウェアの誤削除を防ぎます。",
     "understood": "理解しました。続行",
     "completed": "詳細クリーンアップ完了",
+    "reviewRequiredTitle": "一部のファイルは手動確認が必要です",
     "successDeleted": "削除成功",
     "manualReview": "手動確認",
     "manualReviewDesc": "実行ファイルを含むため、使用中のソフトウェアの可能性があります。手動で確認してください：",

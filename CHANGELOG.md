@@ -4,6 +4,13 @@ English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 
 Older release notes live on the [GitHub Releases page](https://github.com/evanlau/LightC/releases).
 
+## Unreleased
+
+- The AI assistant button can be dragged anywhere and remembers its position; the "AI" label now appears only on hover.
+- AI chat messages can now be selected and copied with the mouse.
+- The new-version prompt shows just the latest version and download actions, without a long list of changes.
+- Deep cleanup now clearly warns when files need manual review, offers Cancel and Force delete instead, and asks for fewer confirmations.
+
 ## v2.20.0
 
 - Long AI chats stay reliable: earlier messages are summarized and kept across restarts, and older history loads in full.
