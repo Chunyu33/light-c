@@ -16,6 +16,7 @@ import { ModuleDeleteProgress } from '../ModuleDeleteProgress';
 import { ModuleScanProgress } from '../ModuleScanProgress';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { EmptyState } from '../EmptyState';
+import { ModuleOperationToolbar } from '../ModuleOperationToolbar';
 import { useModuleDashboard } from '../../contexts/DashboardContext';
 import {
   scanRegistryRedundancy,
@@ -89,6 +90,10 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
   const [permissionDeniedCount, setPermissionDeniedCount] = useState(0);
 
   const selectedCount = selectedEntries.size;
+
+  // ⚠️ 不能省：ModuleOperationToolbar 是 portal 到 body 的 fixed 悬浮层，
+  // 不受模块容器约束 —— 少了这个开关，切到别的模块时它还浮在人家页面上。
+  const shouldShowOperationToolbar = isPageActive;
 
   const handleScan = useCallback(async () => {
     updateModuleState('registry', { status: 'scanning', error: null });
@@ -261,13 +266,14 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
         )}
 
         {scanResult && scanResult.entries.length > 0 && (
-          <div className="p-5 space-y-4">
+          // pb-20：底部操作条是 fixed 悬浮层，末端留白免得最后一条被压住
+          <div className="p-5 pb-20 space-y-4">
             {/* 安全提示 */}
             <div className="flex items-start justify-between gap-3 p-4 bg-emerald-500/5 rounded-xl border border-emerald-500/15">
               <div className="flex items-start gap-3">
                 <Shield className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
                 <div>
-                  <p className="text-sm font-medium text-[var(--text-primary)]">{moduleT('registry.result')}</p>
+                  <p className="text-sm font-medium text-[var(--text-primary)]">{moduleT('registry.backupCreated')}</p>
                   <p className="text-xs text-[var(--text-muted)] mt-1">
                     {t('registryDeleteWarning')}
                   </p>
@@ -295,39 +301,44 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
               </div>
             )}
 
-            {/* 操作栏 */}
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <button onClick={toggleSelectAll} className="text-sm text-[var(--brand-green)] hover:underline">
+            {/* 选中计数留在结果区跟着列表走；按钮统一收进底部悬浮操作条 */}
+            <div className="text-sm text-[var(--text-muted)]">
+              {moduleT('registry.selected', { count: selectedCount })} / {scanResult.entries.length}
+            </div>
+
+            {/* 操作条复用公共组件：与大文件清理、社交专清同一套底部悬浮层，
+                位置、忙碌态、玻璃外观都由它统一处理，不在这里自己拼一套。
+                忙碌态进度替换整条按钮且不占文档流，列表不会被撑开。 */}
+            {shouldShowOperationToolbar && (
+              <ModuleOperationToolbar
+                moduleId="registry"
+                busy={isDeleting}
+                busyContent={
+                  <ModuleDeleteProgress
+                    variant="floating"
+                    phaseLabel={moduleT('registry.cleaning')}
+                    progressLabel={moduleT('registry.cleaningDesc', { count: selectedCount })}
+                  />
+                }
+              >
+                <button
+                  type="button"
+                  onClick={toggleSelectAll}
+                  className="module-operation-toolbar__button module-operation-toolbar__button--muted"
+                >
                   {selectedEntries.size === scanResult.entries.length ? t('deselectAll') : t('selectAll')}
                 </button>
-                <span className="text-sm text-[var(--text-muted)]">
-                  {moduleT('registry.selected', { count: selectedCount })} / {scanResult.entries.length}
-                </span>
-              </div>
-              {/* 删除中就地把按钮换成进度：注册表没有悬浮操作区，
-                  放在这里既不挤动结果区，也让用户在当前视线位置看到进展。 */}
-              {isDeleting ? (
-                <ModuleDeleteProgress
-                  variant="floating"
-                  phaseLabel={moduleT('registry.cleaning')}
-                  progressLabel={moduleT('registry.cleaningDesc', { count: selectedCount })}
-                />
-              ) : (
                 <button
+                  type="button"
                   onClick={() => setShowDeleteConfirm(true)}
                   disabled={selectedCount === 0}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-colors ${
-                    selectedCount === 0
-                      ? 'bg-[var(--bg-hover)] text-[var(--text-faint)] cursor-not-allowed'
-                      : 'bg-red-500 text-white hover:bg-red-600'
-                  }`}
+                  className="module-operation-toolbar__button module-operation-toolbar__button--danger"
                 >
-                  <Trash2 className="w-4 h-4" />
+                  <Trash2 className="w-3.5 h-3.5" />
                   {moduleT('registry.deleteSelected')}
                 </button>
-              )}
-            </div>
+              </ModuleOperationToolbar>
+            )}
 
             {deleteError && (
               <div className="p-3 bg-red-500/10 rounded-xl border border-red-500/20">

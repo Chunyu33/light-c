@@ -377,8 +377,10 @@ function ChangeRow({
   const modifiedTimeTitle = formatModifiedTime(modified);
   const rowTitle = buildPathTitle(entry.path, modified, growth?.explanation ?? entry.reason);
 
+  // 复用公共 .list-row-card：圆角小片 + 左右内缩 + 行间距，与大文件清理同一套语言。
+  // 表头需同步内缩 0.5rem 才能跟数据列对齐（见列表里的 mx-2）。
   return (
-    <div className="flex items-center gap-3 px-4 py-2.5 hover:bg-[var(--bg-hover)] transition-colors group">
+    <div className="list-row-card flex items-center gap-3 px-4 py-2.5 hover:bg-[var(--bg-hover)] transition-colors group">
       <div
         className={`w-1.5 h-8 rounded-full shrink-0 ${
           diff > 0 ? 'bg-red-400' : diff < 0 ? 'bg-green-400' : 'bg-gray-300'
@@ -419,12 +421,14 @@ function ChangeRow({
       <button
         onClick={() => growth && onShowDetails(growth)}
         disabled={!growth}
-        className={`flex w-24 shrink-0 items-center justify-end gap-1 text-[0.93rem] font-medium tabular-nums ${style.color} ${
+        className={`flex w-28 shrink-0 items-center justify-end gap-1 whitespace-nowrap text-[0.93rem] font-medium tabular-nums ${style.color} ${
           growth ? 'hover:underline underline-offset-4 cursor-pointer' : 'cursor-default'
         }`}
         title={growth ? moduleT('diskGrowth.viewDetails') : undefined}
       >
-        {diff === 0 ? '-' : formatDiff(diff)}
+        {/* 变化量必须整段不换行（+906.56 MB 折成两行很难看）：
+            包 shrink-0 防止 flex 在窄列里压缩文本节点后折行。 */}
+        <span className="shrink-0">{diff === 0 ? '-' : formatDiff(diff)}</span>
         {/* 原先只有鼠标悬停才出现下划线，不悬停完全看不出这一列能点开明细，
             所以补一个常驻的箭头提示。动画极轻：只向右推 3px、播 3 次就停
             （见 App.css 的 .hint-nudge），不会在几十行列表里一直动。 */}
@@ -680,7 +684,7 @@ function DiskGrowthDetailsModal({
               <div className="flex items-center gap-3 px-4 py-2 border-b border-[var(--border-color)] text-[0.79rem] text-[var(--text-faint)] shrink-0">
                 <span className="flex-1">{moduleT('diskGrowth.subdirectories')}</span>
                 <span className="w-20 text-right">{moduleT('diskGrowth.currentSize')}</span>
-                <span className="w-24 text-right">{moduleT('diskGrowth.difference')}</span>
+                <span className="w-28 text-right">{moduleT('diskGrowth.difference')}</span>
                 <span className="w-24" />
               </div>
               <div ref={directoryScrollRef} className="flex-1 min-h-0 overflow-auto">
@@ -703,7 +707,7 @@ function DiskGrowthDetailsModal({
                             <p className="text-[0.79rem] text-[var(--text-faint)] truncate" title={buildPathTitle(detail.path, detail.modified)}>{detail.path}</p>
                           </div>
                           <span className="w-20 text-right text-[0.93rem] font-medium text-[var(--text-primary)] tabular-nums">{formatSize(detail.new_size)}</span>
-                          <span className={`w-24 text-right text-[0.93rem] font-medium tabular-nums ${detailStyle.color}`}>{formatDiff(detail.diff)}</span>
+                          <span className={`w-28 whitespace-nowrap text-right text-[0.93rem] font-medium tabular-nums ${detailStyle.color}`}>{formatDiff(detail.diff)}</span>
                           <div className="w-24 flex items-center justify-end gap-0.5">
                             {/* 快捷提问：这一行是**用户自己展开看到的**，问句里带的路径就是它本身，
                                 `skipLookup` → 不让助手去查（这层文件级明细本来就不在它的读取能力里，
@@ -751,7 +755,7 @@ function DiskGrowthDetailsModal({
               <div className="flex items-center gap-3 px-4 py-2 border-b border-[var(--border-color)] text-[0.79rem] text-[var(--text-faint)] shrink-0">
                 <span className="flex-1">{moduleT('diskGrowth.files')}</span>
                 <span className="w-20 text-right">{moduleT('diskGrowth.currentSize')}</span>
-                <span className="w-24 text-right">{moduleT('diskGrowth.difference')}</span>
+                <span className="w-28 text-right">{moduleT('diskGrowth.difference')}</span>
                 <span className="w-16" />
               </div>
               <div ref={fileScrollRef} className="flex-1 min-h-0 overflow-auto">
@@ -777,7 +781,7 @@ function DiskGrowthDetailsModal({
                             <p className="text-[0.79rem] text-[var(--text-faint)] truncate" title={buildPathTitle(file.path, file.modified)}>{file.path}</p>
                           </div>
                           <span className="w-20 text-right text-[0.93rem] font-medium text-[var(--text-primary)] tabular-nums">{formatSize(file.new_size)}</span>
-                          <span className={`w-24 text-right text-[0.93rem] font-medium tabular-nums ${fileStyle.color}`}>{formatDiff(file.diff)}</span>
+                          <span className={`w-28 whitespace-nowrap text-right text-[0.93rem] font-medium tabular-nums ${fileStyle.color}`}>{formatDiff(file.diff)}</span>
                           <div className="w-16 flex items-center justify-end gap-0.5">
                             {/* 快捷提问：这一行是**具体文件**（用户展开明细才看到的），
                                 `skipLookup` → 不让助手去查，直接用模型自己的知识答"这是什么、能不能删" */}
@@ -1246,14 +1250,14 @@ export function DiskGrowthModule({ isPageActive = true }: ModuleRenderProps) {
           />
 
           <div className="glass-list bg-[var(--bg-main)] rounded-xl overflow-hidden">
-            <div className="flex items-center gap-3 px-4 py-2 border-b border-[var(--border-color)] text-[0.79rem] text-[var(--text-faint)] uppercase tracking-wider">
+            <div className="mx-2 flex items-center gap-3 px-4 py-2 border-b border-[var(--border-color)] text-[0.79rem] text-[var(--text-faint)] uppercase tracking-wider">
               <div className="w-1.5 shrink-0" />
               <div className="flex-1">{moduleT('diskGrowth.path')}</div>
               <div className="w-20 shrink-0 text-center">{moduleT('diskGrowth.changeTime')}</div>
               <div className="w-24 shrink-0 text-right">{moduleT('diskGrowth.changeLevel')}</div>
               <div className="w-20 shrink-0 text-right">{moduleT('diskGrowth.currentSizeHeader')}</div>
               {/* 末尾留出与数据列箭头同宽的空位，否则数字会比表头右边界多缩进一格、列对不齐 */}
-              <div className="flex w-24 shrink-0 items-center justify-end gap-1">
+              <div className="flex w-28 shrink-0 items-center justify-end gap-1">
                 {moduleT('diskGrowth.differenceHeader')}
                 <span className="h-3 w-3 shrink-0" aria-hidden="true" />
               </div>

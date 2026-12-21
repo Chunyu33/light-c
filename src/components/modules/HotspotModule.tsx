@@ -860,11 +860,13 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
       scanButtonText={moduleState.status === 'scanning' ? t('scanningShort') : t('startScan')}
       scanDisabled={Boolean(fullScanEnabled && selectedDrive && !selectedDrive.is_ntfs)}
       error={error}
-      titleExtra={fullScanEnabled ? driveSelector : null}
       headerExtra={
         // 深度扫描开关 + 停止按钮。停止按钮和"扫描中…"按钮同一行：
         // 用户要中断时视线在右上角，不该去正文里找。
         <div className="flex items-center gap-2">
+          {/* 盘符选择器跟深度扫描开关同排：原来放在标题行，标题行是 flex-wrap，
+              开关一点选择器就被挤到第二行，整张卡片高度突然跳一下。 */}
+          {fullScanEnabled && driveSelector}
           <button
             onClick={() => setFullScanEnabled(!fullScanEnabled)}
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
