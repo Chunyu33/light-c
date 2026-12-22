@@ -350,20 +350,13 @@ export function AiModelsModule({ isPageActive = true }: ModuleRenderProps) {
           <AdminRequiredHint variant="performance" description={moduleT('aiModels.deepAdminHint')} />
         )}
 
+        {/* 与其它模块一致：空状态只给图标 + 文案，扫描入口统一在卡片头部，
+            不在正文中间再摆一个按钮（两个绿色「开始」按钮看着重复）。 */}
         {moduleState.status === 'idle' && !scanResult && (
           <EmptyState
             icon={BrainCircuit}
             title={moduleT('aiModels.idle')}
             description={moduleT('aiModels.idleDesc')}
-            action={
-              <button
-                onClick={handleScan}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--brand-green)] text-white text-sm font-semibold hover:bg-[var(--brand-green-hover)] transition"
-              >
-                <Search className="w-4 h-4" />
-                {moduleT('aiModels.start')}
-              </button>
-            }
           />
         )}
 

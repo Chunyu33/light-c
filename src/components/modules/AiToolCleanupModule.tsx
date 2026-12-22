@@ -10,7 +10,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
-import { Bot, ChevronRight, FolderOpen, HardDrive, RefreshCw, Trash2 } from 'lucide-react';
+import { Bot, ChevronRight, FolderOpen, HardDrive, Trash2 } from 'lucide-react';
 import { Checkbox } from '../ui/Checkbox';
 import { ModuleCard } from '../ModuleCard';
 import { EmptyState } from '../EmptyState';
@@ -303,17 +303,6 @@ export function AiToolCleanupModule({ isPageActive = true }: ModuleRenderProps) 
             icon={Bot}
             title={moduleT('aiTools.idleTitle')}
             description={moduleT('aiTools.idleDesc')}
-            action={
-              <button
-                type="button"
-                onClick={handleScan}
-                disabled={scanning}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--brand-green)] px-4 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-4 w-4 ${scanning ? 'animate-spin' : ''}`} />
-                {moduleT('aiTools.scan')}
-              </button>
-            }
           />
         ) : result.groups.length === 0 ? (
           <EmptyState

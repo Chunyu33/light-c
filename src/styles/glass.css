@@ -14,6 +14,8 @@
 :root {
   /* 关闭态：语义类读到的就是 none，等价于完全没有玻璃 */
   --glass-blur: none;
+  /* 磨砂增量：ThemeContext 按设置注入 blur(Npx)，默认 0 不改变观感 */
+  --glass-mask-blur: blur(0px);
 }
 
 /* 浅色玻璃：半透明白表面。悬停态比卡片略暗，保持与关闭态一致的反馈方向 */
@@ -24,6 +26,8 @@ html.glass:not(.dark) {
      开销可接受：backdrop-filter 只挂在 .glass-chrome / .glass-surface 两个语义类上。 */
   --glass-blur: blur(30px) saturate(210%);
 
+  /* 玻璃磨砂强度：ThemeContext 注入一段 blur(Npx)，默认 blur(0px) 不改变现有观感。
+     追加在 --glass-blur 之后，模糊半径变大 → 背后复杂壁纸糊成色块，文字自然清楚。 */
   --bg-main: transparent;
   /* 透明度配比是这套外观最容易踩的地方：
      弹窗内部的栏用 --bg-card，弹窗外壳多用 --bg-elevated，也有直接用 --bg-card 的。
@@ -356,14 +360,12 @@ html.glass.has-wallpaper:not(.dark) {
   --glass-glow: rgba(255, 255, 255, 0.3);
 }
 
-/* 壁纸下侧栏去掉 backdrop-filter 的模糊/饱和度放大：
-   主内容卡因为祖先容器有 content-visibility（隐式 paint containment），backdrop-filter
-   本来就采不到页面背景，所以壁纸在卡片后面是清晰的；侧栏没有这层容器，blur(30px)
-   saturate(210%) 会把整片壁纸糊成一块发绿的「蒙版」（Evan 反复反馈"侧栏挡住图"）。
-   两边保持一致：只留 0.4 白底色 + 细边，不要模糊。 */
+/* 壁纸下侧栏不叠加基础 blur/saturate（之前那套会把密集树叶糊成绿色蒙版）。
+   但磨砂滑杆必须仍然生效：默认 blur(0px) 保持清晰，用户拉高时侧栏跟着变糊，
+   和主卡、顶栏同一套响应。 */
 html.glass.has-wallpaper .sidebar-nav::before {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+  -webkit-backdrop-filter: var(--glass-mask-blur);
+  backdrop-filter: var(--glass-mask-blur);
 }
 
 /* 壁纸下侧栏必须和主内容卡同样清透：去掉面板额外叠的白色高光渐变（顶部 0.5 白）
@@ -521,8 +523,9 @@ html.dark.glass body::after {
    非 WebKit 内核也会完全失效。 */
 .glass-chrome,
 .glass-surface {
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
+  /* 磨砂增量跟在基础模糊之后：用户拉高时背景被糊得更彻底，文字从壁纸里浮出来 */
+  -webkit-backdrop-filter: var(--glass-blur) var(--glass-mask-blur);
+  backdrop-filter: var(--glass-blur) var(--glass-mask-blur);
 }
 
 /* 玻璃表面配方：大扩散柔和投影 + 顶部内高光，变量在 .glass 块里按明暗各给一套。
@@ -1199,8 +1202,8 @@ html.glass .sidebar-nav::before {
   background-color: var(--glass-sidebar-bg);
   /* 斜向高光叠在底色上：面板是独立的圆角块，不需要担心跨 DOM 接缝。 */
   background-image: var(--glass-sidebar-sheen);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur) var(--glass-mask-blur);
+  backdrop-filter: var(--glass-blur) var(--glass-mask-blur);
   /* 投影收紧：留白带只有 10.5px 宽，--glass-shadow 的 30px 模糊会整条盖住它，
      在面板外面形成一圈"晕"，看起来就像多了一层。
      ⚠️ 这里也**不加 --glass-glow**：22px 的柔光同样会吃掉那 10px 留白，

@@ -22,6 +22,10 @@ interface ThemeContextValue {
   glass: boolean;
   /** 开关液态玻璃 */
   setGlass: (enabled: boolean) => void;
+  /** 玻璃磨砂强度 0-100：调高背景模糊，让文字从复杂壁纸里浮出来 */
+  glassMask: number;
+  /** 调整玻璃磨砂强度 */
+  setGlassMask: (value: number) => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
@@ -29,6 +33,8 @@ const ThemeContext = createContext<ThemeContextValue | null>(null);
 const STORAGE_KEY = 'c-cleanup-theme';
 /** 液态玻璃单独持久化：它与明暗模式是两个正交的轴，切换明暗不该影响这个开关 */
 const GLASS_STORAGE_KEY = 'c-cleanup-glass';
+/** 玻璃磨砂强度单独持久化，默认 0（保持当前观感，用户觉得文字糊了再自己调） */
+const GLASS_MASK_STORAGE_KEY = 'c-cleanup-glass-mask';
 
 /** 获取系统主题 */
 function getSystemTheme(): AppliedTheme {
@@ -79,6 +85,26 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
     setGlassState(enabled);
     localStorage.setItem(GLASS_STORAGE_KEY, enabled ? 'enabled' : 'disabled');
   }, []);
+
+  // 磨砂强度：0-100 映射到额外的模糊半径（0 → 0px，100 → 24px）。
+  // 默认 0 —— 当前这套玻璃观感是调过的，不能因为加了设置项就突然变样。
+  const [glassMask, setGlassMaskState] = useState<number>(() => {
+    const saved = Number(localStorage.getItem(GLASS_MASK_STORAGE_KEY));
+    return Number.isFinite(saved) ? Math.min(100, Math.max(0, Math.floor(saved))) : 0;
+  });
+  const setGlassMask = useCallback((value: number) => {
+    const clamped = Math.min(100, Math.max(0, Math.floor(value)));
+    setGlassMaskState(clamped);
+    localStorage.setItem(GLASS_MASK_STORAGE_KEY, String(clamped));
+  }, []);
+
+  // 注入一个完整的 filter 函数而不是裸数字：
+  // --glass-blur 本身是 `blur(30px) saturate(210%)`，这里给出的是要追加的一段，
+  // 形如 `blur(12px)`；两个变量在 CSS 里直接拼进 backdrop-filter。
+  useEffect(() => {
+    const radius = Math.round((glassMask / 100) * 24);
+    document.documentElement.style.setProperty('--glass-mask-blur', `blur(${radius}px)`);
+  }, [glassMask]);
 
   // 设置主题模式
   const setMode = useCallback((newMode: ThemeMode) => {
@@ -134,7 +160,7 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
   useGlassSpecular(glass);
 
   return (
-    <ThemeContext.Provider value={{ mode, theme, setMode, glass, setGlass }}>
+    <ThemeContext.Provider value={{ mode, theme, setMode, glass, setGlass, glassMask, setGlassMask }}>
       {children}
     </ThemeContext.Provider>
   );

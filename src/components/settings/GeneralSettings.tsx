@@ -26,7 +26,7 @@ const LANGUAGE_OPTIONS: { value: Language; labelKey: string }[] = [
 export function GeneralSettings({ mode, setMode }: { mode: ThemeMode; setMode: (mode: ThemeMode) => void }) {
   const { t } = useTranslation('settings');
   // 玻璃开关直接从上下文取，避免再往 SettingsModal 传一层 props
-  const { glass, setGlass, theme: appliedTheme } = useTheme();
+  const { glass, setGlass, glassMask, setGlassMask, theme: appliedTheme } = useTheme();
   const wallpaper = useWallpaper();
   const { t: commonT } = useTranslation('common');
   const { level: fontSizeLevel, setLevel: setFontSizeLevel, customFontSize, setCustomFontSize } = useFontSize();
@@ -297,6 +297,30 @@ export function GeneralSettings({ mode, setMode }: { mode: ThemeMode; setMode: (
               aria-label={t('theme.glassLabel')}
             />
           </div>
+
+          {/* 磨砂强度只在玻璃开启时可调：非玻璃态没有背景模糊，调它没有意义。
+              数值越大，玻璃背后的壁纸糊得越彻底，文字从复杂画面里浮出来。 */}
+          {glass && (
+            <div className="border-t border-[var(--border-color)] pt-4 space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-[var(--text-primary)]">{t('theme.glassMaskLabel')}</p>
+                  <p className="mt-1 text-xs text-[var(--text-muted)]">{t('theme.glassMaskDesc')}</p>
+                </div>
+                <span className="shrink-0 text-xs tabular-nums text-[var(--text-secondary)]">{glassMask}%</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={glassMask}
+                onChange={(event) => setGlassMask(Number(event.target.value))}
+                className="w-full accent-[var(--brand-green)]"
+                aria-label={t('theme.glassMaskLabel')}
+              />
+            </div>
+          )}
 
           {/* 背景壁纸：图片存数据目录，这里只放开关和适配选项。 */}
           <div className="border-t border-[var(--border-color)] pt-4 space-y-3">

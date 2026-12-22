@@ -124,7 +124,9 @@
     "system": "System",
     "glassLabel": "Liquid glass look",
     "glassDesc": "Gives the title bar, sidebar and cards a translucent glass finish — pair it with the background wallpaper below for the best look",
-    "glassWarning": "Keeps the GPU busy, so scrolling may stutter on slower machines. Turn it on only if your device can handle it."
+    "glassWarning": "Keeps the GPU busy, so scrolling may stutter on slower machines. Turn it on only if your device can handle it.",
+    "glassMaskLabel": "Glass blur",
+    "glassMaskDesc": "Higher values blur the wallpaper behind glass panels more, lifting text out of busy images; lower values keep the wallpaper crisp"
   },
   "wallpaper": {
     "label": "Background wallpaper",
