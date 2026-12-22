@@ -144,8 +144,9 @@ export function ModuleCard({
   return (
     <div 
       className={`
-        /* 微信风格卡片：纯白背景 + 极淡阴影 + 大圆角 */
-        glass-surface bg-[var(--bg-card)] rounded-2xl ${allowStickyContent ? 'overflow-visible' : 'overflow-hidden'}
+        /* 卡片：纯白背景 + 极淡阴影；圆角统一到 rounded-xl，与列表行（.list-row-card 0.75rem）、
+           空态容器同一档，避免卡片大圆角、行小圆角两种形状语言并存。 */
+        glass-surface bg-[var(--bg-card)] rounded-xl ${allowStickyContent ? 'overflow-visible' : 'overflow-hidden'}
         /* flex-1 让卡片吃满剩余高度；min-height: auto 保证长结果不被压缩。 */
         module-card--page flex flex-1 flex-col
         shadow-sm ring-1 ring-[var(--border-color)]
@@ -181,7 +182,8 @@ export function ModuleCard({
           {/* 额外内容 */}
           {headerExtra}
 
-          {/* 扫描按钮：完成态也保留按钮边界，避免“重新扫描/检测”在列表里看起来像普通文字。 */}
+          {/* 扫描按钮：完成态也保留按钮边界，避免“重新扫描/检测”在列表里看起来像普通文字。
+              胶囊形（rounded-full）对齐手机端玻璃按钮的语言。 */}
           <button
             onClick={(e) => {
               e.stopPropagation();
@@ -189,7 +191,7 @@ export function ModuleCard({
             }}
             disabled={isScanning || scanDisabled}
             className={`
-              flex items-center gap-2 px-5 py-2.5 rounded-xl text-[0.93rem] font-semibold transition-all duration-200 shrink-0
+              flex items-center gap-2 px-5 py-2.5 rounded-full text-[0.93rem] font-semibold transition-all duration-200 shrink-0
               border shadow-sm active:scale-[0.98]
               ${isScanning || scanDisabled
                 ? 'border-[var(--border-color)] bg-[var(--bg-hover)] text-[var(--text-faint)] cursor-not-allowed shadow-none'

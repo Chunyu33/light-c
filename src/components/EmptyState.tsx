@@ -41,10 +41,13 @@ export function EmptyState({
         compact ? 'empty-state--compact min-h-[18.57rem] py-8' : 'min-h-[22.86rem] py-14'
       } ${className}`}
     >
-      {/* 用低对比度背景层增加空状态质感，避免纯灰色占位在页面模式下显得空。 */}
-      <div className="pointer-events-none absolute -left-10 -top-10 h-32 w-32 rounded-full bg-[var(--brand-green)]/5" />
-      <div className="pointer-events-none absolute -right-12 bottom-4 h-28 w-28 rounded-full bg-[var(--brand-green)]/5" />
-      <div className={`relative mb-3 flex h-14 w-14 items-center justify-center rounded-2xl shadow-sm ${iconClassName}`}>
+      {/* 用低对比度背景层增加空状态质感，避免纯灰色占位在页面模式下显得空。
+          挂 empty-state__orb 语义类：液态玻璃下这两个绿斑会破坏留白，由 glass.css 隐藏；
+          非玻璃态原样保留（外观改造一律「组件加类 + CSS 写在 html.glass 下」）。 */}
+      <div className="empty-state__orb pointer-events-none absolute -left-10 -top-10 h-32 w-32 rounded-full bg-[var(--brand-green)]/5" />
+      <div className="empty-state__orb pointer-events-none absolute -right-12 bottom-4 h-28 w-28 rounded-full bg-[var(--brand-green)]/5" />
+      {/* 图标底块同样挂语义类：玻璃态下绿色底块换成淡淡的玻璃小片，绿色只留给图标本身。 */}
+      <div className={`empty-state__icon relative mb-3 flex h-14 w-14 items-center justify-center rounded-2xl shadow-sm ${iconClassName}`}>
         <Icon className="h-6 w-6" />
       </div>
       <p className="relative text-sm font-semibold text-[var(--text-primary)]">{resolvedTitle}</p>

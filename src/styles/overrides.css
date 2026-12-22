@@ -12,8 +12,14 @@
 }
 
 html.glass .module-card--page {
-  /* 玻璃态下保留 1px 描边与顶部内高光，同样去掉大扩散的外投影。 */
-  box-shadow: 0 0 0 1px var(--glass-edge), var(--glass-inner);
+  /* 玻璃态下保留 1px 轮廓线与顶部内高光，外投影仍去掉（会被 content-visibility 裁切）。
+     轮廓线用 --glass-surface-edge：浅色是极细灰边（白瓷卡片靠它在白底上立住），
+     深色是 1px 亮边 —— 不再用白色 --glass-edge，那在浅底上完全隐形。 */
+  /* 没有外投影时靠三层立住轮廓：外圈极细灰线 + 内圈亮白高光（釉面）+ 顶部内高光 */
+  box-shadow:
+    0 0 0 1px var(--glass-surface-edge),
+    var(--glass-surface-highlight),
+    var(--glass-inner);
 }
 
 /* ============================================================================

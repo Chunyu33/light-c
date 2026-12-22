@@ -68,7 +68,13 @@ html.glass:not(.dark) {
      暗色那套本来就是 14% 白，深底上对比天然更明显，所以不动。 */
   --border-color: rgba(0, 0, 0, 0.12);
   --border-muted: rgba(0, 0, 0, 0.06);
-  --glass-edge: rgba(255, 255, 255, 0.78);
+  /* 0.8：侧栏/驱动卡这类「白反光边」要够亮才像釉面 */
+  --glass-edge: rgba(255, 255, 255, 0.8);
+  /* 模块卡外轮廓：白底上需要一条看得见的淡灰线勾边（0.07 偏虚，提到 0.09） */
+  --glass-surface-edge: rgba(15, 23, 42, 0.09);
+  /* 内圈亮白高光：iOS 玻璃面板边缘那道釉面反光（在灰线内侧再叠一圈白）。
+     表面透光率留出来之后，这圈白边在浅底上终于看得见。 */
+  --glass-surface-highlight: inset 0 0 0 1px rgba(255, 255, 255, 0.95);
 
   /* 浮层专用表面：弹窗卡 / 下拉面板 / 气泡。它们悬在任意内容之上，
      必须比基础表面实得多，否则背后的列表文字会透出来、盖不住。
@@ -109,7 +115,10 @@ html.glass:not(.dark) {
   /* 投影做成两层：① 1-6px 的接触影把卡片和背景切开；② 大半径柔影表达高度。
      只给大柔影时，卡片边缘会"化"进背景里（Evan 说"看不清阴影，太白"就是这个）；
      只给接触影又像贴了张纸。两者配合才有"浮起的一块玻璃"。 */
-  --glass-shadow: 0 2px 6px rgba(30, 41, 59, 0.06), 0 18px 48px rgba(30, 41, 59, 0.14);
+  /* 投影收敛成两层：1px 的接触影把卡片和背景切开 + 12px 的柔影表达高度。
+     原来的 48px 大扩散叠在近纯色背景上会糊成一圈灰雾，远看发脏；半径减半、
+     负外扩 -14px 让柔影贴着边缘收住，像手机端那种"轻轻浮起"的厚度。 */
+  --glass-shadow: 0 1px 2px rgba(30, 41, 59, 0.05), 0 12px 30px -14px rgba(30, 41, 59, 0.18);
 
   /* 表面底色单独抽成变量：侧边栏面板要用伪元素绘制，只能读变量，读不到元素上的 background-color。
      模块卡与顶栏也走这里，避免同一组颜色散落在多处。
@@ -119,17 +128,20 @@ html.glass:not(.dark) {
      它比背景明显亮，边界靠"亮度差 + 投影"立住，而不是靠"透"。
      iOS 的浅色玻璃本身就很实（0.7 上下），"通"是 blur 给的，不是靠低透明度。
      ⚠️ 别再用透明度换通透感 —— 那是拿可读性和颜色准确性做交换。 */
-  --glass-surface-bg: rgba(255, 255, 255, 0.72);
+  /* 0.70 白 + 透光率：纯白不透明会变成「白板」，边缘白高光反而看不见；
+     留 30% 透过率让背景明暗透上来，才像手机端那种半透白瓷片。 */
+  --glass-surface-bg: rgba(255, 255, 255, 0.7);
   /* 顶栏 / 标题栏的不透明度。
      ⚠️ 0.5 → 0.32：0.5 时它是一块"白板"，背后什么都透不出来，读起来像实心条而不是玻璃。
      液态玻璃的"薄"就来自这个透过量 —— 面板越薄，背后的明暗越明显。
      顶栏背后是背景的上半部分（亮区），0.32 时能隐约看到主光的方向，
      再配合下面那条底部亮线和顶部内高光，才有"一片薄玻璃压在背景上"的读感。
      ⚠️ 注意这里**没有 backdrop-filter**（见下方注释），所以透过量要自己给足。 */
-  --glass-chrome-bg: rgba(255, 255, 255, 0.32);
-  /* 侧栏面板单独一档：它比卡片需要更"透"（卡片是内容载体要白，侧栏是导航层要透），
-     但又不能直接用 --glass-chrome-bg（顶栏 0.4 太白，侧栏面积大会抢注意力）。 */
-  --glass-sidebar-bg: rgba(255, 255, 255, 0.5);
+  /* 0.32 → 0.55：手机端顶栏/工具胶囊是「白瓷条」——比背景亮、轮廓清楚，
+     0.32 压在浅底上合成偏灰，和背景糊成一片，顶栏读不出「一片玻璃」。 */
+  --glass-chrome-bg: rgba(255, 255, 255, 0.55);
+  /* 侧栏 0.66 白：和卡片（0.70）同一材质、略薄一档，留一点透光让背景明暗透上来 */
+  --glass-sidebar-bg: rgba(255, 255, 255, 0.66);
   /* 满宽顶栏的顶部内高光。**不能给到 0.9** ——
      在带边距的卡片上 0.9 读作"边缘反光"，在横贯全屏的顶栏上就是一条刺眼的白线
      （Evan 之前反馈过"DashboardHeader 顶部非常明显的白色"）。0.5 是"
@@ -189,13 +201,13 @@ html.dark.glass {
      深底上饱和度放大更明显，2.1 会让青色块变成一块"绿玻璃"（Evan 明确讨厌绿）。 */
   --glass-blur: blur(30px) saturate(175%);
 
-  /* 深色玻璃下必须单独提亮次级文字。
-     深色基础值 #888 / #666 是按**不透明深底**选的，压在上半屏那片白色主光晕
-     （左上 26% 白）上时对比度掉到 2~3:1，顶栏统计数字和模块描述基本看不清
-     （用户反馈"深色模式部分字体看不清"）。
-     浅色玻璃是往下加深（#424b58），深色这侧对称地往上提亮。 */
-  --text-muted: #a8a8a8;
-  --text-faint: #9a9a9a;
+  /* 深色玻璃下整套文字提亮：基础深色值（primary #D1D1D1 / muted #888 / faint #666）
+     是按不透明深底选的，压在玻璃（尤其带壁纸）上明显不够亮（Evan 反馈暗色模式
+     文字对比度不足）。统一往上抬一档：主文字接近纯白，次级/辅助也保持清楚可读。 */
+  --text-primary: #f5f5f5;
+  --text-secondary: #dadada;
+  --text-muted: #bababa;
+  --text-faint: #a8a8a8;
 
   --bg-main: transparent;
   /* 深色沿用与浅色相同的做法：表面是「在背景上叠一层白」，
@@ -215,7 +227,13 @@ html.dark.glass {
   /* 深色下分隔线用亮线是对的（深底需要亮线），外沿反光同量级即可。
      0.14 → 0.18：暗底上投影几乎看不见，"卡片边界"全靠这圈反光，
      0.14 时卡片和背景糊成一片（Evan 说"不像玻璃"时，这条也有份）。 */
+  /* 深色边缘回到 0.18：对照手机端，深色胶囊那一圈极细的亮边是「浮起」的主要来源，
+     0.14 压在更黑的背景上几乎看不见轮廓。 */
   --glass-edge: rgba(255, 255, 255, 0.18);
+  /* 深色模块卡轮廓线：同样是一条细亮边，比侧栏的反光边弱半档 */
+  --glass-surface-edge: rgba(255, 255, 255, 0.16);
+  /* 深色内圈高光只给一点点白（深底上白色反光很显眼） */
+  --glass-surface-highlight: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
 
   --glass-scrollbar-thumb: rgba(255, 255, 255, 0.2);
   --glass-scrollbar-thumb-hover: rgba(255, 255, 255, 0.34);
@@ -223,7 +241,8 @@ html.dark.glass {
   /* 深色浮层：用实色深底，而不是继续叠白 —— 叠白会把它变成白板 */
   --glass-overlay-bg: rgba(38, 38, 38, 0.93);
 
-  --glass-inner: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  /* 深色顶部内高光 0.20 → 0.26：深灰玻璃表面需要一条清楚的顶光才「润」 */
+  --glass-inner: inset 0 1px 0 rgba(255, 255, 255, 0.26);
   /* 深色棱边与斜面（含义见浅色处的说明）。深底上要反过来收敛白、放大黑：
      受光带只给一点点白，背光面用黑带压出厚度。 */
   --glass-rim:
@@ -242,19 +261,17 @@ html.dark.glass {
   /* 深色下这道外发光只能给到 0.06：深底上白色光晕非常显眼，
      0.1 就已经像"卡片后面放了个灯"。 */
   --glass-glow: rgba(255, 255, 255, 0.06);
-  --glass-shadow: 0 2px 8px rgba(0, 0, 0, 0.5), 0 18px 50px rgba(0, 0, 0, 0.55);
+  /* 深色投影：背景压黑、表面提亮后，需要更深的接触影把深灰玻璃从黑底上切开 */
+  --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 16px 34px -14px rgba(0, 0, 0, 0.7);
 
-  /* 深色下表面是"在背景上叠一层白"。
-     0.07 → 0.055 → 0.075 → 0.085：卡片越透，背景色相越容易透上来把卡片染色，
-     深色里 1% 的差别都很明显。宁可让卡片实一点，通透感交给 blur 和背景明度。 */
-  --glass-surface-bg: rgba(255, 255, 255, 0.12);
-  /* 顶栏在深色下用**半透明黑**，不再叠白。
-     原来 0.1 白会让顶栏比背景还亮，再叠上左上的白色主光，
-     统计数字（40/40、10/30）就彻底没底了 —— 深色玻璃的顶栏本来就该是暗的。
-     0.32 黑压在光晕上约 #343434，配合上面提亮的次级文字刚好够 AA。 */
-  --glass-chrome-bg: rgba(0, 0, 0, 0.32);
-  /* 深色侧栏比顶栏略实：深底上 0.07 的侧栏会和背景糊成一片，导航项就没有依托了 */
-  --glass-sidebar-bg: rgba(255, 255, 255, 0.09);
+  /* 深色表面：手机端深色胶囊是明显的深灰（比黑底亮 ~20 级），不是和背景糊在一起的近黑。
+     rgba(40,40,44,0.72) 叠在 #0c0c0c 上合成约 #242428，既有烟色玻璃的厚实感，
+     又透出一点背景模糊；边界交给细亮边 + 深阴影。 */
+  --glass-surface-bg: rgba(40, 40, 44, 0.72);
+  /* 顶栏/侧栏：手机端深色玻璃条比纯黑底明显亮一档（约 #202022），
+     与卡片（#242428）同材质、略薄；压在黑底上靠这档亮度 + 细边立住。 */
+  --glass-chrome-bg: rgba(34, 34, 38, 0.74);
+  --glass-sidebar-bg: rgba(38, 38, 42, 0.68);
   /* 深色下顶栏的顶部高光只能给 0.1：深底上白色反光非常显眼 */
   --glass-header-highlight: rgba(255, 255, 255, 0.1);
   /* 深色高光必须比浅色收敛得多：深底上 0.2 的白已经是一条亮带。
@@ -311,9 +328,13 @@ html.glass.glass-lite {
    次级文字 #424b58 的对比度约 5.8:1。
    ⚠️ 只在「亮色 + 玻璃 + 有壁纸」生效：无壁纸的浅色观感是单独调过的，不动。 */
 html.glass.has-wallpaper:not(.dark) {
-  --glass-surface-bg: rgba(255, 255, 255, 0.52);
-  --glass-sidebar-bg: rgba(255, 255, 255, 0.38);
-  --glass-chrome-bg: rgba(255, 255, 255, 0.22);
+  /* 0.40 → 0.26：明亮壁纸（天空/白云）上 40% 白会把照片洗成一片灰白、卡片边界消失
+     （Evan 截图"没有太大进步"）。再透一档，让照片保持原样；玻璃感改由「亮白边 +
+     轻阴影 + 内圈微暗」承担（对照目标参考图：图片清晰可见、靠边线和影划出玻璃面）。
+     侧栏与主内容卡同档（都 0.26），顶栏 0.20 略薄。 */
+  --glass-surface-bg: rgba(255, 255, 255, 0.26);
+  --glass-sidebar-bg: rgba(255, 255, 255, 0.26);
+  --glass-chrome-bg: rgba(255, 255, 255, 0.2);
   --glass-toolbar-bg: rgba(255, 255, 255, 0.7);
   --glass-panel-alpha: 0.72;
   --bg-card: rgba(255, 255, 255, 0.36);
@@ -322,9 +343,62 @@ html.glass.has-wallpaper:not(.dark) {
   --bg-hover: rgba(255, 255, 255, 0.5);
   --bg-active: rgba(255, 255, 255, 0.62);
   --glass-item-border: rgba(255, 255, 255, 0.6);
+  /* 表面轮廓：外圈细灰线 + 内圈亮白高光 + 一圈极淡内暗（主卡没有外投影，靠它出厚度） */
+  --glass-surface-edge: rgba(15, 23, 42, 0.1);
+  --glass-surface-highlight:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.9),
+    inset 0 0 18px rgba(15, 23, 42, 0.06);
+  /* 玻璃更透之后文字底变复杂，次级/最淡文字再压深一档保可读 */
+  --text-muted: #333c47;
+  --text-faint: #3e4753;
   /* 边缘的大范围白光在彩色壁纸上会变成一圈白晕，收一档；
      棱边（--glass-rim / --glass-bevel）保留 —— 那是玻璃材质本身 */
   --glass-glow: rgba(255, 255, 255, 0.3);
+}
+
+/* 壁纸下侧栏去掉 backdrop-filter 的模糊/饱和度放大：
+   主内容卡因为祖先容器有 content-visibility（隐式 paint containment），backdrop-filter
+   本来就采不到页面背景，所以壁纸在卡片后面是清晰的；侧栏没有这层容器，blur(30px)
+   saturate(210%) 会把整片壁纸糊成一块发绿的「蒙版」（Evan 反复反馈"侧栏挡住图"）。
+   两边保持一致：只留 0.4 白底色 + 细边，不要模糊。 */
+html.glass.has-wallpaper .sidebar-nav::before {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* 壁纸下侧栏必须和主内容卡同样清透：去掉面板额外叠的白色高光渐变（顶部 0.5 白）
+   和大面积斜面（--glass-bevel 的 16px 白带）—— 这两层叠在 0.40 的底上会把整条侧栏
+   漂白、把壁纸挡得看不清（Evan 截图反馈"侧栏背景挡图"）。
+   只留一圈细边 + 顶部一线高光 + 轻影，和卡片同一套轮廓。 */
+html.glass.has-wallpaper:not(.dark) .sidebar-nav::before {
+  background-image: none;
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.1),
+    0 1px 3px rgba(15, 23, 42, 0.12),
+    0 12px 26px -4px rgba(15, 23, 42, 0.22),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+/* 顶栏底部投影在亮壁纸上也加深一档：侧栏/卡片都有影，顶栏不能像贴纸。
+   内侧白亮线沿用 --glass-edge（壁纸态浅色 0.8 白），和侧栏/卡片的反光边同语言。 */
+html.glass.has-wallpaper:not(.dark) .glass-header-bottom {
+  box-shadow:
+    inset 0 -1px 0 var(--glass-edge),
+    0 1px 2px rgba(15, 23, 42, 0.1),
+    0 8px 20px -8px rgba(15, 23, 42, 0.22);
+}
+
+/* 深色壁纸侧栏：和浅色同思路去掉高光渐变与斜面，但保留外圈细亮边 + 内外阴影，
+   让深色玻璃像参考图那样「有一点点阴影」、和壁纸分开。 */
+html.dark.glass.has-wallpaper .sidebar-nav::before {
+  background-image: none;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.2),
+    0 1px 3px rgba(0, 0, 0, 0.5),
+    0 12px 26px -4px rgba(0, 0, 0, 0.55),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
 /* ===== 深色玻璃 + 壁纸：表面换成中性深色，不再"叠白" =====
@@ -338,9 +412,12 @@ html.glass.has-wallpaper:not(.dark) {
    ⚠️ 只在「深色 + 玻璃 + 有壁纸」时生效：无壁纸的深色观感是单独调过的，不动。 */
 html.dark.glass.has-wallpaper {
   --glass-blur: blur(26px) saturate(140%);
-  --glass-surface-bg: rgba(21, 23, 26, 0.46);
-  --glass-sidebar-bg: rgba(21, 23, 26, 0.34);
-  --glass-chrome-bg: rgba(0, 0, 0, 0.42);
+  /* 0.46 → 0.55：对照参考图，深色玻璃要有「一块看得见的烟灰玻璃」的实体感，
+     太透会和背景融合、边缘只剩一条线（Evan："看起来没有阴影"）。 */
+  --glass-surface-bg: rgba(21, 23, 26, 0.55);
+  /* 深色侧栏同样与卡片同档（原 0.34 太透，会被壁纸染色，和右侧主卡不是一套材质） */
+  --glass-sidebar-bg: rgba(21, 23, 26, 0.55);
+  --glass-chrome-bg: rgba(0, 0, 0, 0.5);
   /* 行与次级表面：在深色玻璃上继续用"叠白"是对的，它们要比母体亮一档 */
   --bg-card: rgba(255, 255, 255, 0.055);
   --bg-elevated: rgba(255, 255, 255, 0.085);
@@ -348,7 +425,14 @@ html.dark.glass.has-wallpaper {
   --bg-hover: rgba(255, 255, 255, 0.1);
   --bg-active: rgba(255, 255, 255, 0.14);
   --border-color: rgba(255, 255, 255, 0.12);
-  --glass-edge: rgba(255, 255, 255, 0.16);
+  /* 壁纸下边缘亮线要看得见（0.16 → 0.26），深色卡片全靠这圈细亮边定轮廓 */
+  --glass-edge: rgba(255, 255, 255, 0.26);
+  --glass-surface-edge: rgba(255, 255, 255, 0.22);
+  /* 卡片没有外投影（content-visibility 裁切），用内圈柔和暗影模拟边缘厚度/「一点点阴影」，
+     外圈仍是 1px 亮白高光 —— 参考 iOS dock 的「亮边 + 轻影」 */
+  --glass-surface-highlight:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.07),
+    inset 0 0 22px rgba(0, 0, 0, 0.32);
 }
 
 /* ===== 背景层：纯明度分层（不带任何彩色） =====
@@ -386,24 +470,23 @@ html.glass body::before {
      底色 #eef0f0 → #ced2d2，纯中性灰（R = G = B）。**不能再亮了**：
      背景一旦接近纯白，叠在上面的半透明玻璃面（顶栏 0.4 / 侧栏 0.42 / 卡片 0.58）
      也全是白的，玻璃就没法"浮"起来 —— 玻璃是相对背景才成立的。 */
+  /* 2026-12 三次收敛：无壁纸时要像手机端「白瓷玻璃」——
+     背景不能太白（#f7 时卡片和白底几乎同色，轮廓立不住），
+     取 #f3f3f3→#e9e9e9；玻璃表面留出透光率（0.68 白），
+     白色内高光边 + 1px 灰线才有一明一暗的对比。 */
   background:
-    radial-gradient(ellipse 70vw 60vh at 34% 14%, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.28) 45%, rgba(255, 255, 255, 0) 74%),
-    radial-gradient(ellipse 65vw 60vh at 62% 46%, rgba(255, 255, 255, 0.4) 0%, rgba(255, 255, 255, 0) 70%),
-    radial-gradient(ellipse 82vw 88vh at 58% 50%, rgba(126, 129, 129, 0) 34%, rgba(122, 126, 126, 0.45) 100%),
-    linear-gradient(150deg, #e4e7e7 0%, #ccd0d0 100%);
+    radial-gradient(ellipse 70vw 60vh at 30% 10%, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0) 72%),
+    linear-gradient(150deg, #f3f3f3 0%, #e9e9e9 100%);
 }
 
 /* 深色同理：**只用明暗，不用色相**。前一版那块蓝 rgba(58,122,170) 在深底上会读作青绿。
    底色 #262a2b → #0c0f10：冷中性深灰（B 只比 G 高 1），不偏青也不偏蓝。 */
 html.dark.glass body::before {
+  /* 深色二次收敛：手机端深色底接近纯黑（#000~#0E0E0E），背景压到 #121212→#0a0a0a，
+     只留一道 0.06 的左上主光。背景越黑，深灰玻璃卡片（#242428）浮起得越明显。 */
   background:
-    /* 主光从 0.26 降到 0.18：它正好压在顶栏和每个模块的头部，太亮时
-       那些位置变成一片浅灰，次级文字（统计数字、模块描述）直接糊掉。
-       仍然保留这道光——完全没有明暗的深色背景会读成"一块死黑"。 */
-    radial-gradient(ellipse 62vw 52vh at 34% 12%, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0) 70%),
-    radial-gradient(ellipse 65vw 60vh at 62% 46%, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0) 70%),
-    radial-gradient(ellipse 80vw 80vh at 104% 104%, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0) 64%),
-    linear-gradient(150deg, #262626 0%, #0d0d0d 100%);
+    radial-gradient(ellipse 62vw 52vh at 32% 10%, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0) 70%),
+    linear-gradient(150deg, #121212 0%, #0a0a0a 100%);
 }
 
 /* ===== 颗粒质感层 =====
@@ -421,13 +504,14 @@ html.glass body::after {
   pointer-events: none;
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/></filter><rect width='120' height='120' filter='url(%23n)'/></svg>");
   background-size: 120px 120px;
-  opacity: 0.32;
+  /* 颗粒只留到「几乎察觉不到」：对照手机端，它们的玻璃底是干净平的，轻纹理即可 */
+  opacity: 0.07;
   mix-blend-mode: overlay;
 }
 
-/* 深色下同样的颗粒要更淡：深底上 overlay 的对比被放大，0.32 会变成噪斑 */
+/* 深色下同样的颗粒要更淡：深底上 overlay 的对比被放大，0.04 才只是轻微起伏 */
 html.dark.glass body::after {
-  opacity: 0.2;
+  opacity: 0.04;
 }
 
 /* 顶层结构表面：全应用只有这两类元素付 backdrop-filter 的合成代价。
@@ -483,8 +567,13 @@ html.glass .glass-header-top {
 }
 
 html.glass .glass-header-bottom {
-  border-bottom-color: var(--glass-toolbar-border);
+  /* 底边做成和侧栏/主卡同一套「一明一暗」的复合轮廓线：
+     外沿用 --glass-surface-edge（和侧栏/卡片外轮廓同一条），内侧再压一道 --glass-edge
+     亮白高光 —— 亮色下读作白边，暗色下白光只有 0.18，读作「稍微暗一点」的线。
+     顶栏仍满宽、直角，不缩进、不圆角（Evan 明确否决过悬浮条）。 */
+  border-bottom-color: var(--glass-surface-edge);
   box-shadow:
+    inset 0 -1px 0 var(--glass-edge),
     0 1px 2px rgba(30, 41, 59, 0.05),
     0 8px 16px -10px rgba(30, 41, 59, 0.12);
 }
@@ -551,16 +640,16 @@ html.glass .glass-chrome {
 html.glass .glass-surface {
   /* 页面模式的模块卡自带 ring-1（Tailwind 用 box-shadow 实现），
      直接赋值会把它覆盖掉，所以把描边一并写进阴影里，避免卡片丢轮廓。
-     这里用 --glass-edge（白色反光）而不是 --border-color（内部分隔线色）。
 
-     左右高光 + 底部暗边 = iOS 液态玻璃那种"有厚度的玻璃板"。
-     缺了它们，卡片只是一层"发白的膜"，边缘完全读不出材质。 */
+     2026-12 收敛成三层：1px 反光边 + 顶部内高光 + 接触影/柔影。
+     砍掉 22px 外发光（--glass-glow）和整套 bevel / 四条 rim：
+     八层叠在一起读作一块厚亚克力板，而手机端的玻璃胶囊只有「细边 + 轻影 + 一线顶光」。
+     玻璃感靠亮度差与克制的高光，不靠层层堆光。 */
   box-shadow:
-    0 0 0 1px var(--glass-edge),
-    0 0 22px var(--glass-glow),
-    var(--glass-shadow),
-    var(--glass-bevel),
-    var(--glass-rim);
+    0 0 0 1px var(--glass-surface-edge),
+    var(--glass-surface-highlight),
+    var(--glass-inner),
+    var(--glass-shadow);
 }
 
 /* ===== 模块内部的玻璃化重排 =====
@@ -947,10 +1036,10 @@ html.dark.glass .settings-tab--active:hover {
   );
 }
 
-/* 胶囊里的图标与右侧小圆点仍用品牌绿：正文转深色后，绿色退到"点缀"这一层。
-   圆点原来是 currentColor，不显式给色会跟着变深。 */
+/* 选中项胶囊里的图标跟随文字主色，不再染品牌绿（Evan：侧栏选中时图标不要变主题色）。
+   正文转深色后图标同色，绿色只留给品牌按钮/图标本身。 */
 html.glass .sidebar-nav__item--active .sidebar-nav__item-icon {
-  color: var(--brand-green);
+  color: var(--text-primary);
 }
 
 /* ===== 选中项（侧栏 / 设置弹窗共用）：实色模拟的"玻璃片" =====
@@ -1121,8 +1210,10 @@ html.glass .sidebar-nav::before {
      指的就是左上这块 —— 侧栏和背景同色、影子又只有 0.06，面板等于消失了。
      所以给一套"接触影 + 中等柔影"，模糊半径压在 16px 以内，不越过留白带。 */
   box-shadow:
+    /* 外圈极细灰线：白瓷面板在白底上的轮廓（对照手机端玻璃面板边缘） */
+    0 0 0 1px rgba(15, 23, 42, 0.08),
     0 1px 3px rgba(30, 41, 59, 0.06),
-    0 8px 16px rgba(30, 41, 59, 0.08),
+    0 10px 20px -4px rgba(30, 41, 59, 0.12),
     var(--glass-bevel),
     var(--glass-rim);
 }
@@ -1286,24 +1377,43 @@ html.glass .sidebar-nav__list::-webkit-scrollbar-thumb:hover {
 }
 
 /* ===== 空状态（液态玻璃）=====
-   默认态是「虚线边框 + 绿色渐变底 + 装饰光斑」—— 那是"占位区/拖放区"的语言，
-   放进实心玻璃卡片里就像贴上去的一个框，和周围的材质不是一套（Evan 反馈）。
-   玻璃下改成一块**内凹的浅槽**：不要边框、去掉渐变，只靠内阴影和极淡底色区分层级。
+   默认态是「虚线边框 + 绿色渐变底 + 两个绿色装饰圆 + 绿底图标块」——
+   那是占位区/拖放区的语言，放进玻璃卡片里像贴上去的框，还自带两个绿斑。
+   手机端的玻璃空态是「留白为主的安静占位」，所以玻璃态下做减法：
+   1. 空态容器完全透明：不要边框、不要内凹浅槽与内阴影（那仍然显得又空又重）；
+   2. 隐藏两个装饰圆（EmptyState.tsx 里挂了 empty-state__orb 语义类）；
+   3. 图标底块从实心绿块换成淡淡一枚玻璃小圆片，绿色只留给图标本身。
    ⚠️ 只覆盖 border-color 不动 border-style/width，避免盒模型尺寸变化导致布局跳动。 */
 html.glass .empty-state,
 html.glass .empty-state-inline {
   border-color: transparent;
+  background-color: transparent;
   background-image: none;
-  /* 用**比卡片略深**的一点点底（不是白）—— 白叠白等于没有，
-     要的是"凹进去一点"的感觉，所以取 2.5% 的前景色。 */
-  background-color: rgba(15, 23, 42, 0.025);
-  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+  box-shadow: none;
 }
 
-html.dark.glass .empty-state,
-html.dark.glass .empty-state-inline {
-  background-color: rgba(255, 255, 255, 0.035);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.2);
+html.glass .empty-state__orb {
+  display: none;
+}
+
+html.glass .empty-state__icon {
+  /* 覆盖 Tailwind 的 bg-[var(--brand-green-10)] + shadow-sm，底块成为一枚白瓷圆片：
+     圆形 + 细灰边 + 轻阴影，和手机端的玻璃 chip 同一套语言（方形绿底块太重）。 */
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.9);
+  background-image: none;
+  box-shadow:
+    0 0 0 1px var(--glass-surface-edge),
+    0 2px 8px rgba(15, 23, 42, 0.08),
+    var(--glass-inner);
+}
+
+html.dark.glass .empty-state__icon {
+  background-color: rgba(48, 48, 52, 0.85);
+  box-shadow:
+    0 0 0 1px var(--glass-surface-edge),
+    0 2px 8px rgba(0, 0, 0, 0.4),
+    var(--glass-inner);
 }
 
 /* 社交专清明细 / 二次确认 / AI 缓存明细这三个弹窗，

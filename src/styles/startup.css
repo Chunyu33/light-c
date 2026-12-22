@@ -136,7 +136,10 @@
   max-width: calc(100vw - 48px);
   padding: 0.45em 0.55em;
   border: 1px solid color-mix(in srgb, var(--border-default) 82%, transparent);
-  border-radius: 0.9em;
+  /* 胶囊形：手机端液态玻璃的操作条与按钮统一用 999px 胶囊，
+     和侧栏导航项、空态按钮的形状语言对齐（圆角矩形读作「卡片」，胶囊才读作「可点的片」）。
+     border-radius: 999px 在高度变化时自动保持半圆端，不需要按尺寸换算。 */
+  border-radius: 999px;
   /* 不透明度这块踩过两次坑，记录清楚：
      ① 原来写死 78% —— 太透，内容透上来和按钮叠在一起。
      ② 改成 color-mix(var(--bg-elevated) 96%) 仍然没用 ✗ ——
@@ -166,7 +169,8 @@
   gap: 0.45em;
   min-height: 2.3em;
   padding: 0.45em 0.85em;
-  border-radius: 0.65em;
+  /* 与操作条外框同一套胶囊形状 */
+  border-radius: 999px;
   font-size: 0.86em;
   line-height: 1.25;
   white-space: nowrap;
