@@ -106,5 +106,6 @@
   "previewImage": "クリックで拡大",
   "streamTimeout": "長い間応答がないため、このリクエストを中断しました。再試行するか、モデル／プロバイダーを変えてみてください。",
   "switchModelFailed": "モデルを切り替えられませんでした: {{message}}",
-  "ballBadge": "AI"
+  "ballBadge": "AI",
+  "previewHint": "スクロールで拡大・縮小 · ダブルクリックでリセット · Esc または外側クリックで閉じる"
 }

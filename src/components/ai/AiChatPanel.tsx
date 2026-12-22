@@ -21,6 +21,7 @@ import { AiDeleteRequestCard, type AiDeleteRequestItem } from './AiDeleteRequest
 import { AiDeleteResultCard } from './AiDeleteResultCard';
 import { AiMarkIcon } from './AiMarkIcon';
 import { AiReasoningBlock } from './AiReasoningBlock';
+import { AiImagePreview } from './AiImagePreview';
 import type { AiDeleteOutcome } from './moduleActionRegistry';
 import { collectImageFiles, compressImage, type AttachedImage } from './imageAttach';
 import { renderMarkdown } from './renderMarkdown';
@@ -461,18 +462,9 @@ export function AiChatPanel({
    */
   return createPortal(
     <>
-    {/* 放大预览。刻意放在面板**之外**：面板用了 framer-motion（带 transform），
-        一旦有 transform，内部 position:fixed 的元素会被它的 overflow-hidden 裁掉。 */}
-    {previewUrl ? (
-      <div
-        className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 glass-backdrop p-6"
-        onClick={() => setPreviewUrl('')}
-        role="button"
-        tabIndex={-1}
-      >
-        <img src={previewUrl} alt="" className="max-h-full max-w-full rounded-xl shadow-2xl" />
-      </div>
-    ) : null}
+    {/* 放大预览：独立组件自己 portal 到 body，不受面板 transform 影响；
+        全屏深色遮罩 + 右上角关闭按钮，点图片本身不误关。 */}
+    <AiImagePreview url={previewUrl} onClose={() => setPreviewUrl('')} />
     {/* 尺寸全部用 em + vw/vh 计算，不写死像素：em 跟随全局字号设置缩放，
         上限再被视口夹住，窗口变小会自动收窄。
         ⚠️ calc 里的减号必须带空格 —— Tailwind 里要写成下划线形式，

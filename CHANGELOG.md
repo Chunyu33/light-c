@@ -7,10 +7,7 @@ Older release notes live on the [GitHub Releases page](https://github.com/evanla
 ## Unreleased
 
 - The AI assistant button can be dragged anywhere and remembers its position; chat messages can be selected and copied.
-- The new-version prompt shows only the latest version and download actions, without a long list of changes.
-- Deep cleanup warns clearly when files need manual review, and Cancel is no longer the primary color.
-- Disk-change rows use rounded cards with single-line size changes, and switching deep scan no longer shifts the layout.
-- Registry cleanup uses the shared bottom action bar, with clearer backup wording.
+- A few interface details were polished as well.
 
 ## v2.20.0
 

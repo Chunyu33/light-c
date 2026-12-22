@@ -106,5 +106,6 @@
   "previewImage": "Click to enlarge",
   "streamTimeout": "No response for a long time, so this request was stopped. Try again, or switch model or provider.",
   "switchModelFailed": "Could not switch to that model: {{message}}",
-  "ballBadge": "AI"
+  "ballBadge": "AI",
+  "previewHint": "Scroll to zoom · Double-click to reset · Esc or click outside to close"
 }

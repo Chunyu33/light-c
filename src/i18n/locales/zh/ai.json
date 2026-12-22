@@ -106,5 +106,6 @@
   "previewImage": "点击放大查看",
   "streamTimeout": "长时间没有收到回应，已中止这一次请求。可以重试，或换个模型 / 服务商试试。",
   "switchModelFailed": "切换模型没有成功：{{message}}",
-  "ballBadge": "AI"
+  "ballBadge": "AI",
+  "previewHint": "滚轮缩放 · 双击复位 · 按 Esc 或点击空白处关闭"
 }
