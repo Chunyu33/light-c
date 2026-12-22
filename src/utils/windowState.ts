@@ -7,6 +7,39 @@ import { useEffect } from 'react';
 import { currentMonitor, getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
 import { getEffectiveWindowMinimumSize, getMaximumLogicalWindowSize, prepareWindowForSavedLayout, WINDOW_MIN_SIZE } from './windowLayout';
 
+// 窗口尺寸恢复完成的信号。主窗口是隐藏创建的，前端首帧拿到的还是配置尺寸，
+// 恢复到用户保存的尺寸要等一次异步 setSize。依赖视口尺寸的浮层（AI 悬浮球）
+// 必须等这个信号再出现，否则会先按临时尺寸显示在错误位置，再瞬移到正确位置。
+// 正常恢复与 3 秒兜底都经过 showWindowOnce，所以在那里广播一次即可覆盖两条路径。
+type WindowReadyListener = () => void;
+const windowReadyListeners = new Set<WindowReadyListener>();
+let windowReady = false;
+
+/** 订阅窗口尺寸就绪；返回取消订阅函数。订阅时若已就绪会立即回调一次。 */
+export function subscribeWindowReady(listener: WindowReadyListener): () => void {
+  if (windowReady) {
+    listener();
+    return () => {};
+  }
+  windowReadyListeners.add(listener);
+  return () => {
+    windowReadyListeners.delete(listener);
+  };
+}
+
+function notifyWindowReady(): void {
+  if (windowReady) return;
+  windowReady = true;
+  windowReadyListeners.forEach((listener) => {
+    try {
+      listener();
+    } catch (error) {
+      console.error('窗口就绪通知处理失败:', error);
+    }
+  });
+  windowReadyListeners.clear();
+}
+
 const WINDOW_STATE_STORAGE_KEY = 'c-cleanup-window-state';
 const WINDOW_STATE_VERSION = 1;
 const WINDOW_RESIZE_SAVE_DELAY = 250;
@@ -107,8 +140,12 @@ export function useWindowStatePersistence(): void {
       windowShown = true;
       try {
         await appWindow.show();
+        // 尺寸已经落定（正常恢复完成，或兜底 timer 到期），通知依赖视口的浮层可以出现了
+        notifyWindowReady();
       } catch (error) {
         console.error('显示主窗口失败:', error);
+        // 显示失败也要放行，否则悬浮球会一直不出现
+        notifyWindowReady();
       }
     };
     // 窗口在 tauri.conf.json 里以隐藏状态创建，恢复尺寸后才显示：

@@ -4,8 +4,9 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Copy, Minus, Square, X, Settings } from 'lucide-react';
+import { Copy, Minus, Square, X, Settings, Sun, Moon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useTheme } from '../contexts';
 
 interface TitleBarProps {
   onSettingsClick: () => void;
@@ -20,6 +21,8 @@ const DEBUG_CLICK_WINDOW_MS = 630;
 export function TitleBar({ onSettingsClick, onDebugClick }: TitleBarProps) {
   const { t } = useTranslation('ui');
   const { t: commonT } = useTranslation('common');
+  // 用实际生效主题判断，system 模式下点一下切到对侧，行为符合直觉
+  const { theme, setMode } = useTheme();
   const [isMaximized, setIsMaximized] = useState(false);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
   const debugClicksRef = useRef({ count: 0, timer: 0 });
@@ -74,6 +77,9 @@ export function TitleBar({ onSettingsClick, onDebugClick }: TitleBarProps) {
   };
 
   const handleClose = () => appWindow.close();
+
+  /** 亮/暗互换：图标显示当前主题，点一下切到另一种 */
+  const handleToggleTheme = () => setMode(theme === 'dark' ? 'light' : 'dark');
 
   const isWindowControl = (target: EventTarget | null) => {
     return target instanceof HTMLElement && Boolean(target.closest('[data-window-control]'));
@@ -154,8 +160,20 @@ export function TitleBar({ onSettingsClick, onDebugClick }: TitleBarProps) {
         <span className="text-sm font-semibold text-[var(--text-primary)]">LightC</span>
       </div>
 
-      {/* 右侧：设置 + 窗口控制按钮 - 极简风格 */}
+      {/* 右侧：主题 + 设置 + 窗口控制按钮 - 极简风格 */}
       <div className="flex items-center h-full">
+        {/* 亮/暗快捷切换：图标显示当前主题，点一下切到对侧，省得每次进设置页找 */}
+        <button
+          data-window-control
+          data-titlebar-control
+          onClick={handleToggleTheme}
+          className="h-full px-3 flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+          title={theme === 'dark' ? commonT('theme.light') : commonT('theme.dark')}
+          aria-label={theme === 'dark' ? commonT('theme.light') : commonT('theme.dark')}
+        >
+          {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+        </button>
+
         {/* 设置按钮 - Ghost 风格 */}
         <button
           data-window-control
