@@ -18,20 +18,22 @@
       }
 
       body {
-        background: #0d1512;
+        background: #1a1a1a;
         font-family: "Segoe UI", Inter, system-ui, sans-serif;
       }
 
       html[data-splash-theme="light"] body {
-        background: #f4faf6;
+        background: #fafafa;
       }
 
+      /* 启动屏配色跟主界面同一个语言：中性白灰 / 深灰靠明暗分层，
+         绿色只留给 logo 自身。光晕也用中性白雾/黑雾，不再叠绿蓝两色。 */
       #initial-splash {
-        --splash-base: #0d1512;
-        --splash-gradient-start: #112b21;
-        --splash-gradient-end: #131d37;
-        --splash-orb-one: rgba(7, 193, 96, 0.22);
-        --splash-orb-two: rgba(73, 118, 255, 0.18);
+        --splash-base: #1a1a1a;
+        --splash-gradient-start: #242424;
+        --splash-gradient-end: #101010;
+        --splash-orb-one: rgba(255, 255, 255, 0.06);
+        --splash-orb-two: rgba(0, 0, 0, 0.28);
         position: fixed;
         inset: 0;
         display: grid;
@@ -42,11 +44,11 @@
       }
 
       html[data-splash-theme="light"] #initial-splash {
-        --splash-base: #f4faf6;
-        --splash-gradient-start: #e5f7eb;
-        --splash-gradient-end: #edf3ff;
-        --splash-orb-one: rgba(7, 193, 96, 0.18);
-        --splash-orb-two: rgba(71, 133, 255, 0.14);
+        --splash-base: #fafafa;
+        --splash-gradient-start: #ffffff;
+        --splash-gradient-end: #ececec;
+        --splash-orb-one: rgba(255, 255, 255, 0.85);
+        --splash-orb-two: rgba(0, 0, 0, 0.035);
       }
 
       #initial-splash .splash-screen__aurora {
@@ -88,7 +90,7 @@
         width: 104px;
         height: 104px;
         object-fit: contain;
-        filter: drop-shadow(0 14px 28px rgba(7, 193, 96, 0.24));
+        /* logo 只给尺寸，不加阴影 —— 品牌绿由 logo 自带，外面再罩一层绿光会和主界面撞色 */
         animation: splash-logo-in 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
       }
 
