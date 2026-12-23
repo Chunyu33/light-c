@@ -915,6 +915,13 @@ html.dark.glass .glass-dialog {
     0 10px 30px -14px rgba(0, 0, 0, 0.5);
 }
 
+/* 弹窗内的按钮统一胶囊：所有确认弹窗、设置弹窗和模块明细弹窗都挂了 .glass-dialog，
+   在这里一处收口，不用逐组件改圆角类。无层规则压过组件上的 rounded-lg 工具类。
+   ⚠️ 只作用于玻璃态 + 弹窗内部：主界面按钮（尤其标题栏窗口控件）保持原有形状。 */
+html.glass .glass-dialog button {
+  border-radius: 999px;
+}
+
 /* 列表项卡片（驱动包卡片等）：玻璃态下把灰色分割线换成**白色反光边**，
    再补上顶部内高光与浮起柔投影 —— 这两味是玻璃质感的来源。
    底色不动：组件自己的 --bg-card 在玻璃态下本来就是半透明的 ✓
@@ -1427,14 +1434,10 @@ html.glass .settings-dialog .settings-content [class*="divide-y"] > :not([hidden
   border-top-color: transparent;
 }
 
-/* 操作控件：胶囊化 + 细边，对齐手机端的圆角小片语言。
-   ⚠️ 只改 button（不碰 input/textarea），避免把多行输入框削成胶囊。 */
+/* 操作控件的细边：对齐手机端的圆角小片语言（圆角由上面 .glass-dialog button 统一收口）。
+   ⚠️ 只改控件自己的边框色，不动 input/textarea 的圆角，避免把多行输入框削成胶囊。 */
 html.glass .settings-dialog .settings-content :is(button, input, select, textarea) {
   border-color: var(--glass-item-border);
-}
-
-html.glass .settings-dialog .settings-content button {
-  border-radius: 999px;
 }
 
 /* 段内的分段控制器改内凹小槽，按钮胶囊浮在其中 */
