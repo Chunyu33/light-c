@@ -4,9 +4,11 @@ English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 
 Older release notes live on the [GitHub Releases page](https://github.com/evanlau/LightC/releases).
 
-## Unreleased
+## v2.20.1
 
-- The AI assistant button can be dragged anywhere and remembers its position; chat messages can be selected and copied.
+- The AI assistant button can be dragged anywhere and remembers its position, with a hint on hover; chat messages can be selected and copied, and attached images support zoom and pan.
+- Added a glass blur control and a quick light/dark theme toggle in the title bar.
+- Social cleanup details can now be filtered by file type, so you can view only videos or images.
 - A few interface details were polished as well.
 
 ## v2.20.0

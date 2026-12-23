@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import { ModuleCard } from '../ModuleCard';
 import { Checkbox } from '../ui/Checkbox';
+import { Select } from '../ui/Select';
 import { ModuleDeleteProgress } from '../ModuleDeleteProgress';
 import { ModuleOperationToolbar } from '../ModuleOperationToolbar';
 import { ModuleScanProgress } from '../ModuleScanProgress';
@@ -58,7 +59,7 @@ import { formatDate, formatSize } from '../../utils/format';
 import i18n from '../../i18n';
 import { getSourceKey, getSourceLabel } from '../../utils/socialSource';
 import { applyDeletedPaths, filterAndSortSocialFiles, isSelectedByDefault, resolveDeletedPaths } from '../../utils/socialScanResult';
-import type { SocialFileSizeFilter, SocialFileSortOrder, SocialFileTimeFilter } from '../../utils/socialScanResult';
+import type { SocialFileSizeFilter, SocialFileSortOrder, SocialFileTimeFilter, SocialFileTypeFilter } from '../../utils/socialScanResult';
 import type { ModuleRenderProps } from './moduleProps';
 
 // ============================================================================
@@ -96,6 +97,15 @@ const TIME_FILTER_OPTIONS: Array<{ value: SocialFileTimeFilter; labelKey: string
   { value: 'in_30d', labelKey: 'timeFilterIn30d' },
   { value: 'in_90d', labelKey: 'timeFilterIn90d' },
   { value: 'before_90d', labelKey: 'timeFilterBefore90d' },
+];
+
+/** 文件类型档位（Issue #129）：图片视频混合分类里只挑视频或只挑图片，gif 单列避免误删动图 */
+const TYPE_FILTER_OPTIONS: Array<{ value: SocialFileTypeFilter; labelKey: string }> = [
+  { value: 'all', labelKey: 'typeFilterAll' },
+  { value: 'image', labelKey: 'typeFilterImage' },
+  { value: 'video', labelKey: 'typeFilterVideo' },
+  { value: 'gif', labelKey: 'typeFilterGif' },
+  { value: 'other', labelKey: 'typeFilterOther' },
 ];
 
 // 风险等级配置
@@ -1086,6 +1096,8 @@ function FileListModal({
   const [sizeFilter, setSizeFilter] = useState<SocialFileSizeFilter>('all');
   /** 时间筛选档位（Issue #116）：快速定位堆积已久的旧文件 */
   const [timeFilter, setTimeFilter] = useState<SocialFileTimeFilter>('all');
+  /** 文件类型档位（Issue #129）：图片视频混合分类里只挑一类 */
+  const [typeFilter, setTypeFilter] = useState<SocialFileTypeFilter>('all');
   /** 排序方式：默认保持扫描顺序，点表头「修改时间 / 大小」切换 */
   const [sortOrder, setSortOrder] = useState<SocialFileSortOrder>('default');
 
@@ -1095,6 +1107,7 @@ function FileListModal({
       setActiveSources(new Set());
       setSizeFilter('all');
       setTimeFilter('all');
+      setTypeFilter('all');
       setSortOrder('default');
     }
   }, [isOpen]);
@@ -1121,11 +1134,11 @@ function FileListModal({
     return Array.from(groups.values()).sort((left, right) => right.count - left.count);
   }, [files]);
 
-  // 来源 / 大小 / 时间三个条件与排序统一交给纯函数处理（判定逻辑在 socialScanResult.ts，
+  // 来源 / 大小 / 时间 / 文件类型四个条件与排序统一交给纯函数处理（判定逻辑在 socialScanResult.ts，
   // 那边有单测覆盖）；万级列表一次筛选排序是毫秒级，不再做「无筛选直接复用原数组」的特例。
   const visibleFiles = useMemo(
-    () => filterAndSortSocialFiles(files, { activeSources, sizeFilter, timeFilter, sortOrder }),
-    [files, activeSources, sizeFilter, timeFilter, sortOrder],
+    () => filterAndSortSocialFiles(files, { activeSources, sizeFilter, timeFilter, typeFilter, sortOrder }),
+    [files, activeSources, sizeFilter, timeFilter, typeFilter, sortOrder],
   );
 
   const virtualizer = useVirtualizer({
@@ -1141,7 +1154,7 @@ function FileListModal({
     if (parentRef.current) {
       virtualizer.scrollToOffset(0);
     }
-  }, [activeSources, sizeFilter, timeFilter, sortOrder]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeSources, sizeFilter, timeFilter, typeFilter, sortOrder]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** 当前筛选下可删除的文件路径 */
   const visibleDeletablePaths = useMemo(
@@ -1309,6 +1322,19 @@ function FileListModal({
                     {moduleT(`social.${option.labelKey}`)}
                   </button>
                 ))}
+                {/* 文件类型（Issue #129）：图片视频混在一起时，直接选「视频」就能只删视频。
+                    用下拉而不是再加一排 chip —— 来源/大小/时间已经三排，再铺开会挤压列表。 */}
+                <span className="mx-1 h-4 w-px bg-[var(--border-default)]" />
+                <Select<SocialFileTypeFilter>
+                  value={typeFilter}
+                  options={TYPE_FILTER_OPTIONS.map(option => ({
+                    value: option.value,
+                    label: moduleT(`social.${option.labelKey}`),
+                  }))}
+                  onChange={setTypeFilter}
+                  size="sm"
+                  widthClass="w-24"
+                />
               </div>
               {/* 全选只覆盖当前筛选结果，避免选中界面上看不见的文件；
                   档位多行换行时按钮居中，避免顶到右上角显得突兀 */}

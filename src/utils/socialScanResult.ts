@@ -148,6 +148,9 @@ export type SocialFileSizeFilter = 'all' | 'gte_100mb' | 'gte_10mb' | 'gte_1mb';
 /** 时间筛选档位（单选）：in_* 表示修改时间距今不超过对应天数，before_90d 表示更早 */
 export type SocialFileTimeFilter = 'all' | 'in_7d' | 'in_30d' | 'in_90d' | 'before_90d';
 
+/** 文件类型档位（单选）：按路径里的扩展名归类，gif 单列是因为动图常被当成图片误删 */
+export type SocialFileTypeFilter = 'all' | 'image' | 'video' | 'gif' | 'other';
+
 /** 排序方式；语义与通用文件排序（fileSort.ts）一致，别名导出保持模块内命名习惯 */
 export type SocialFileSortOrder = FileListSortOrder;
 
@@ -170,17 +173,40 @@ const OLDER_FILTER_DAYS = 90;
 
 const DAY_SECONDS = 86_400;
 
+/** 常见图片扩展名。只在纯前端按路径归类，后端不需要改字段。 */
+const IMAGE_EXTENSIONS = new Set([
+  'jpg', 'jpeg', 'png', 'bmp', 'webp', 'heic', 'heif', 'tif', 'tiff', 'ico', 'svg',
+]);
+
+/** 常见视频扩展名。 */
+const VIDEO_EXTENSIONS = new Set([
+  'mp4', 'mov', 'avi', 'mkv', 'wmv', 'flv', 'webm', 'm4v', '3gp', 'mpg', 'mpeg', 'ts', 'vob',
+]);
+
+/** 从路径末段取扩展名并归类。无扩展名、点开头的文件名都归 other。 */
+export function getSocialFileType(file: SocialFileEntry): Exclude<SocialFileTypeFilter, 'all'> {
+  const name = file.path.split(/[\\/]/).pop() ?? '';
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) return 'other';
+  const extension = name.slice(dot + 1).toLowerCase();
+  if (extension === 'gif') return 'gif';
+  if (IMAGE_EXTENSIONS.has(extension)) return 'image';
+  if (VIDEO_EXTENSIONS.has(extension)) return 'video';
+  return 'other';
+}
+
 /** 详情弹窗的整套筛选条件 */
 export interface SocialFileListFilters {
   /** 来源 key 集合，空集合代表「全部来源」 */
   activeSources: Set<string>;
   sizeFilter: SocialFileSizeFilter;
   timeFilter: SocialFileTimeFilter;
+  typeFilter: SocialFileTypeFilter;
   sortOrder: SocialFileSortOrder;
 }
 
 /**
- * 按来源 / 大小 / 时间筛选并排序文件列表，供详情弹窗使用，各条件是「与」关系。
+ * 按来源 / 大小 / 时间 / 文件类型筛选并排序文件列表，供详情弹窗使用，各条件是「与」关系。
  *
  * `now` 只为测试注入当前时刻，生产代码不用传。
  * 修改时间未知（<= 0）的文件不进「最近 N 天」也进不了「更早」——
@@ -215,6 +241,9 @@ export function filterAndSortSocialFiles(
       return false;
     }
     if (olderBefore !== undefined && (file.modified_time <= 0 || file.modified_time >= olderBefore)) {
+      return false;
+    }
+    if (filters.typeFilter !== 'all' && getSocialFileType(file) !== filters.typeFilter) {
       return false;
     }
     return true;

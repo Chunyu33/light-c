@@ -62,7 +62,7 @@ describe('filterAndSortSocialFiles', () => {
     ];
   }
 
-  const noFilters = { activeSources: new Set<string>(), sizeFilter: 'all' as const, timeFilter: 'all' as const, sortOrder: 'default' as const };
+  const noFilters = { activeSources: new Set<string>(), sizeFilter: 'all' as const, timeFilter: 'all' as const, typeFilter: 'all' as const, sortOrder: 'default' as const };
 
   it('无筛选时保持后端返回顺序，文件一个不少', () => {
     const files = sampleFiles();
@@ -96,10 +96,42 @@ describe('filterAndSortSocialFiles', () => {
     ];
     const visible = filterAndSortSocialFiles(
       files,
-      { activeSources: new Set(['qq']), sizeFilter: 'gte_100mb', timeFilter: 'before_90d', sortOrder: 'default' },
+      { activeSources: new Set(['qq']), sizeFilter: 'gte_100mb', timeFilter: 'before_90d', typeFilter: 'all', sortOrder: 'default' },
       NOW,
     );
     expect(visible.map(f => f.path)).toEqual(['C:\\data\\qq-old.bin']);
+  });
+
+  it('类型筛选按扩展名归类，gif 单列，大小写不敏感', () => {
+    const files = [
+      entry('low', true, { path: 'C:\\data\\photo.JPG' }),
+      entry('low', true, { path: 'C:\\data\\clip.mp4' }),
+      entry('low', true, { path: 'C:\\data\\meme.gif' }),
+      entry('low', true, { path: 'C:\\data\\note.txt' }),
+      entry('low', true, { path: 'C:\\data\\no-extension' }),
+      entry('low', true, { path: 'C:\\data\\.hidden' }),
+    ];
+    expect(filterAndSortSocialFiles(files, { ...noFilters, typeFilter: 'image' }, NOW).map(f => f.path)).toEqual(['C:\\data\\photo.JPG']);
+    expect(filterAndSortSocialFiles(files, { ...noFilters, typeFilter: 'video' }, NOW).map(f => f.path)).toEqual(['C:\\data\\clip.mp4']);
+    expect(filterAndSortSocialFiles(files, { ...noFilters, typeFilter: 'gif' }, NOW).map(f => f.path)).toEqual(['C:\\data\\meme.gif']);
+    expect(filterAndSortSocialFiles(files, { ...noFilters, typeFilter: 'other' }, NOW).map(f => f.path)).toEqual([
+      'C:\\data\\note.txt', 'C:\\data\\no-extension', 'C:\\data\\.hidden',
+    ]);
+  });
+
+  it('类型筛选与来源/大小条件叠加', () => {
+    const files = [
+      entry('low', true, { path: 'C:\\data\\qq-video.mp4', size: 200 * 1024 * 1024, app_name: 'QQ' }),
+      entry('low', true, { path: 'C:\\data\\qq-photo.jpg', size: 200 * 1024 * 1024, app_name: 'QQ' }),
+      entry('low', true, { path: 'C:\\data\\wechat-video.mp4', size: 200 * 1024 * 1024, app_name: 'WeChat' }),
+      entry('low', true, { path: 'C:\\data\\qq-small-video.mp4', size: 1024, app_name: 'QQ' }),
+    ];
+    const visible = filterAndSortSocialFiles(
+      files,
+      { activeSources: new Set(['qq']), sizeFilter: 'gte_100mb', timeFilter: 'all', typeFilter: 'video', sortOrder: 'default' },
+      NOW,
+    );
+    expect(visible.map(f => f.path)).toEqual(['C:\\data\\qq-video.mp4']);
   });
 
   it('排序：大小/时间升降序生效，时间未知的文件恒排最后', () => {
