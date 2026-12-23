@@ -13,6 +13,7 @@ import { motion } from 'framer-motion';
 import { AlertCircle, Check, Copy, Droplet, Eraser, FileText, History, Loader2, Minus, Plus, RefreshCw, Send, Square, User, X } from 'lucide-react';
 import { useTheme } from '../../contexts';
 import { Select } from '../ui/Select';
+import { Slider } from '../ui/Slider';
 import { ConfirmDialog } from '../ConfirmDialog';
 import i18n from '../../i18n';
 import type { AiChatDocument, AiChatMessage } from '../../types/ai';
@@ -515,16 +516,15 @@ export function AiChatPanel({
             className="flex shrink-0 items-center gap-1 text-[var(--text-muted)]"
           >
             <Droplet className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <input
-              type="range"
+            <Slider
               min={PANEL_OPACITY_MIN}
               max={PANEL_OPACITY_MAX}
               step={1}
               value={panelOpacity}
-              onChange={(event) => setPanelOpacity(Number(event.target.value))}
+              onChange={setPanelOpacity}
               onDoubleClick={resetPanelOpacity}
               aria-label={t('panelOpacity')}
-              className="h-1 w-12 cursor-pointer accent-[var(--brand-green)]"
+              widthClass="w-12"
             />
           </label>
         ) : null}

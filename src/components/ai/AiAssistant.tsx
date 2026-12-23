@@ -1454,9 +1454,11 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
           style={ballPositionStyle}
           title={t('ballTitle')}
           aria-label={t('ballTitle')}
-          /* touch-none 阻止触屏手势抢走 pointer 事件，否则拖两下页面先滚了 */
+          /* touch-none 阻止触屏手势抢走 pointer 事件，否则拖两下页面先滚了。
+             静止时用 pointer 而不是 grab：这个球的首要操作是点开面板，
+             常驻抓手光标会让人以为它只能拖、不能点（Evan 反馈）。拖拽中仍显示 grabbing。 */
           className={`glass-item fixed z-40 flex h-11 w-11 touch-none items-center justify-center rounded-full border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--brand-green)] shadow-lg ${
-            isBallDragging ? 'cursor-grabbing' : 'cursor-grab'
+            isBallDragging ? 'cursor-grabbing' : 'cursor-pointer'
           }`}
         >
           {/* 上方的小气泡：只在悬停时出现，不再一直挂着占地方。
