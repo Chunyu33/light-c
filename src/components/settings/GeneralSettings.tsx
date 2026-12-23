@@ -7,6 +7,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, ClipboardList, ChevronRight, FolderOpen, HardDrive, History, Image as ImageIcon, Info, MonitorCog, RefreshCw, Rocket, Search, Trash2, Type } from 'lucide-react';
 import { Select } from '../ui/Select';
+import { Slider } from '../ui/Slider';
 import { Switch } from '../ui/Switch';
 import { useFontSize, CUSTOM_FONT_SIZE_MIN, CUSTOM_FONT_SIZE_MAX, useSettings, useTheme, useWallpaper, type Language, type ThemeMode, type WallpaperFit } from '../../contexts';
 import { useToast } from '../Toast';
@@ -309,14 +310,9 @@ export function GeneralSettings({ mode, setMode }: { mode: ThemeMode; setMode: (
                 </div>
                 <span className="shrink-0 text-xs tabular-nums text-[var(--text-secondary)]">{glassMask}%</span>
               </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={5}
+              <Slider
                 value={glassMask}
-                onChange={(event) => setGlassMask(Number(event.target.value))}
-                className="w-full accent-[var(--brand-green)]"
+                onChange={setGlassMask}
                 aria-label={t('theme.glassMaskLabel')}
               />
             </div>
@@ -371,14 +367,10 @@ export function GeneralSettings({ mode, setMode }: { mode: ThemeMode; setMode: (
                 <div className="flex items-center justify-between gap-4">
                   <p className="text-xs text-[var(--text-secondary)]">{t('wallpaper.opacityLabel')}</p>
                   <div className="flex items-center gap-2">
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={5}
+                    <Slider
                       value={wallpaperOpacity}
-                      onChange={(event) => setWallpaperOpacity(Number(event.target.value))}
-                      className="w-28 accent-[var(--brand-green)]"
+                      onChange={setWallpaperOpacity}
+                      widthClass="w-28"
                       aria-label={t('wallpaper.opacityLabel')}
                     />
                     <span className="w-8 text-xs tabular-nums text-[var(--text-muted)]">{wallpaperOpacity}</span>
