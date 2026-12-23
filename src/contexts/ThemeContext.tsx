@@ -86,12 +86,14 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
     localStorage.setItem(GLASS_STORAGE_KEY, enabled ? 'enabled' : 'disabled');
   }, []);
 
-  // 磨砂强度：0-100 映射到额外的模糊半径（0 → 0px，100 → 40px）。
-  // 默认 0 —— 当前这套玻璃观感是调过的，不能因为加了设置项就突然变样。
-  // 上限给到 40px：主卡基础已有 30px 模糊，低频壁纸上 20px 的增量肉眼看不出来。
+  // 磨砂强度 0-100：0 = 完全不磨砂（壁纸清晰），100 = 最强磨砂。
+  // 默认 40：接近加设置项之前的玻璃观感，新用户不会突然变样。
+  // ⚠️ 之前默认 0 且 0 档被定义成"保留基础 blur(30px)"，结果用户把滑杆拉到 0
+  // 时只有侧栏变清晰、主卡顶栏纹丝不动 —— 语义错位，Evan 明确否决。
+  const DEFAULT_GLASS_MASK = 40;
   const [glassMask, setGlassMaskState] = useState<number>(() => {
     const saved = Number(localStorage.getItem(GLASS_MASK_STORAGE_KEY));
-    return Number.isFinite(saved) ? Math.min(100, Math.max(0, Math.floor(saved))) : 0;
+    return Number.isFinite(saved) ? Math.min(100, Math.max(0, Math.floor(saved))) : DEFAULT_GLASS_MASK;
   });
   const setGlassMask = useCallback((value: number) => {
     const clamped = Math.min(100, Math.max(0, Math.floor(value)));
@@ -99,29 +101,29 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
     localStorage.setItem(GLASS_MASK_STORAGE_KEY, String(clamped));
   }, []);
 
-  // 两套变量分开注入，原因：侧栏基础没有 blur，主卡/顶栏基础已有 blur(30px) saturate(210%)。
-  // 之前只注入「增量」片段，在低频壁纸上 30px 已糊到极限、再叠 saturate 肉眼分辨不出 ——
-  // 用户看到的就是"只有侧栏跟着变"。现在给主卡/顶栏注入**完整 filter**，直接替换基础值。
+  // 三套变量统一语义：滑杆数值就是"磨砂程度"，0 档一律无模糊、壁纸清晰。
+  // 之前侧栏 0 档无模糊、主卡顶栏 0 档却保留 blur(30px)，出现"只有侧栏跟着变"的假象。
+  // 直接注入完整 filter 替换基础值（叠加增量在低频壁纸上没有可见反馈）。
   useEffect(() => {
     const ratio = glassMask / 100;
     const root = document.documentElement;
-    // 侧栏：从清晰直接走到明显模糊
-    const sideRadius = Math.round(ratio * 28);
-    const sideSaturation = Math.round(100 - ratio * 60);
+    // 侧栏：上升更快（它没有基础模糊，需要更早给出反馈）
+    const sideRadius = Math.round(ratio * 32);
+    const sideSaturation = Math.round(100 - ratio * 65);
     root.style.setProperty(
       '--glass-mask-blur',
       `blur(${sideRadius}px) saturate(${sideSaturation}%)`,
     );
-    // 主卡 / 顶栏：完整替换，0 档 = 当前观感，100 档 = 强磨砂。
-    // 基础饱和深浅不同（浅 210% / 深 175%），0 档必须对齐，否则切主题会突然变色。
-    const baseSaturation = theme === 'dark' ? 175 : 210;
-    const panelRadius = Math.round(30 + ratio * 45);
-    const panelSaturation = Math.round(baseSaturation - ratio * (baseSaturation - 25));
+    // 主卡 / 顶栏：0 → blur(0) sat(100)，100 → blur(75px) sat(25%)
+    // 不再按主题给不同基础饱和：滑杆本就是"磨砂程度"，主题差异交给底色变量，
+    // 否则切主题时同一个滑杆值会读出不同强度，违反"数值 = 程度"的直觉。
+    const panelRadius = Math.round(ratio * 75);
+    const panelSaturation = Math.round(100 - ratio * 75);
     root.style.setProperty(
       '--glass-panel-filter',
       `blur(${panelRadius}px) saturate(${panelSaturation}%)`,
     );
-  }, [glassMask, theme]);
+  }, [glassMask]);
 
   // 设置主题模式
   const setMode = useCallback((newMode: ThemeMode) => {

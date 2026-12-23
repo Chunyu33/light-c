@@ -171,26 +171,14 @@
   animation: fade-in 0.2s ease-out forwards;
 }
 
-/* 页面模式入场动画只作用于当前页容器，避免 Framer Motion 重新协调所有常驻模块树。 */
-@keyframes page-content-enter {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-/* 两个等价 class 交替使用，让同一个模块实例在不卸载的情况下也能稳定重播动画。
-   ⚠️ **不要在这里常驻 `will-change`**：动画只有 220ms，常驻会让整个模块容器
-   永久保留一个合成层 —— 浮在它上面的 AI 面板会被这层的旧像素"串"到，
-   表现为 hover 时出现一块半透明的模块残影（Evan 反复反馈过，且只在模块卡片大面积浅色时可见）。
-   动画运行期间浏览器会自行提升，结束后让它回到普通绘制即可。 */
+/* 页面模式入场动画已停用（2026-12-23）。
+   原因：动画作用在模块容器上，运行期间容器被提升为独立合成层，后代玻璃卡片的
+   backdrop-filter 采不到层外壁纸 —— 切页时磨砂会晚 220ms 才出现，"闪一下"（Evan 反馈）。
+   实测 opacity 动画同样阻断、给卡片加 will-change 也无效；唯一干净解是容器不做动画。
+   切页的视觉反馈由 PageTransitionAccent 那条 560ms 顶部流光承担，磨砂从第一帧就在。 */
 .page-content-enter-even,
 .page-content-enter-odd {
-  animation: page-content-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

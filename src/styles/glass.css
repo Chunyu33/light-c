@@ -16,9 +16,9 @@
   --glass-blur: none;
   /* 磨砂增量：ThemeContext 按设置注入 blur(Npx)，默认 0 不改变观感 */
   --glass-mask-blur: blur(0px);
-  /* 主卡/顶栏的完整 filter，直接替换基础值（叠加增量在低频壁纸上没有可见反馈）；
-     默认值 = 当前基础观感，JS 注入前的一帧也不会闪 */
-  --glass-panel-filter: blur(30px) saturate(210%);
+  /* 主卡/顶栏的完整 filter，直接替换基础值（叠加增量在低频壁纸上没有可见反馈）。
+     默认值 = 0 档语义（无模糊），ThemeContext 注入后再按设置覆盖。 */
+  --glass-panel-filter: blur(0px) saturate(100%);
 }
 
 /* 浅色玻璃：半透明白表面。悬停态比卡片略暗，保持与关闭态一致的反馈方向 */

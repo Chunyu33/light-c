@@ -25,7 +25,7 @@ import { APP_MODULES } from './config/modules';
 import { useWindowStatePersistence } from './utils/windowState';
 import './App.css';
 
-function PageTransitionAccent({ active }: { active: boolean }) {
+function PageTransitionAccent({ active, onDone }: { active: boolean; onDone: () => void }) {
   if (!active) return null;
 
   return (
@@ -35,6 +35,9 @@ function PageTransitionAccent({ active }: { active: boolean }) {
       initial={{ opacity: 0 }}
       animate={{ opacity: [0, 1, 0.85, 0] }}
       transition={{ duration: 0.56, ease: 'easeOut' }}
+      /* 流光播完通知上层清掉 transitionModuleId（原先靠页面入场动画的 onAnimationEnd
+         顺带清，但那条动画已停用，见 motion.css 的说明）。 */
+      onAnimationComplete={onDone}
     >
       <motion.div
         className="h-full w-2/3 rounded-full bg-gradient-to-r from-transparent via-[var(--brand-green)] to-transparent shadow-[0_0_18px_rgba(7,193,96,0.65)]"
@@ -67,7 +70,6 @@ function DashboardContent() {
      显式写 string | null：默认值来自模块 id 联合类型，不清类型的话
      onAnimationEnd 里没法赋 null（曾因此编译失败）。 */
   const [transitionModuleId, setTransitionModuleId] = useState<string | null>(settings.activeModuleId);
-  const [pageTransitionSequence, setPageTransitionSequence] = useState(0);
   const visibleModuleIdRef = useRef(settings.activeModuleId);
 
   // 一键扫描：通过触发器并发启动所有模块扫描
@@ -84,8 +86,6 @@ function DashboardContent() {
     // 切换前先回到顶部，防止从长页面切到短页面时继承旧 scrollTop，出现大段空白和多余滚动条。
     scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
     visibleModuleIdRef.current = settings.activeModuleId;
-    // 用序号切换两组等价 class，避免重新挂载模块也能稳定重播 CSS 入场动画。
-    setPageTransitionSequence((current) => current + 1);
     setTransitionModuleId(settings.activeModuleId);
     setVisibleModuleId(settings.activeModuleId);
   }, [settings.activeModuleId]);
@@ -145,12 +145,6 @@ function DashboardContent() {
               {APP_MODULES.map((moduleConfig) => {
                 const ModuleComponent = moduleConfig.component;
                 const isActivePage = visibleModuleId === moduleConfig.id;
-                const shouldPlayPageEnter = isActivePage && transitionModuleId === moduleConfig.id;
-                const pageEnterClass = shouldPlayPageEnter
-                  ? pageTransitionSequence % 2 === 0
-                    ? 'page-content-enter-even'
-                    : 'page-content-enter-odd'
-                  : '';
                 return (
                   <div
                     key={moduleConfig.id}
@@ -159,27 +153,15 @@ function DashboardContent() {
                       isActivePage
                         // flex-1 + flex-col：把"铺满剩下的高度"继续往下传，
                         // 卡片才能吃满；min-height: auto 保证长结果不被压缩。
-                        ? `relative z-10 overflow-visible flex flex-1 flex-col ${pageEnterClass}`
+                        ? 'relative z-10 overflow-visible flex flex-1 flex-col'
                         : 'hidden'
                     }
                     style={isActivePage ? { contentVisibility: 'auto' } : undefined}
-                    onAnimationEnd={(event) => {
-                      /* 入场动画用 animation-fill-mode: both，结束后 transform 会常驻；
-                         带 transform 的容器会变成独立合成层，里面玻璃卡片的 backdrop-filter
-                         采不到层外的壁纸 —— 磨砂滑杆对主卡因此完全无效（实测复现）。
-                         动画一结束就清掉 transitionModuleId，让容器回到普通绘制层。
-                         ⚠️ 只看事件目标是容器本身：PageTransitionAccent 的流光动画会冒泡
-                         到这里，但它跑 560ms，比 220ms 的入场动画晚，提前清会截断入场。 */
-                      if (
-                        event.target === event.currentTarget &&
-                        isActivePage &&
-                        transitionModuleId === moduleConfig.id
-                      ) {
-                        setTransitionModuleId(null);
-                      }
-                    }}
                   >
-                    <PageTransitionAccent active={isActivePage && transitionModuleId === moduleConfig.id} />
+                    <PageTransitionAccent
+                      active={isActivePage && transitionModuleId === moduleConfig.id}
+                      onDone={() => setTransitionModuleId(null)}
+                    />
                     <ModuleComponent isPageActive={isActivePage} />
                   </div>
                 );
