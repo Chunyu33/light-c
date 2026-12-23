@@ -7,16 +7,17 @@
  * 为什么用虚拟滚动：单个缓存目录可能有上万个文件（WorkBuddy 的 logs 就上千），
  * 一次性渲染会让弹窗卡死。这里按行虚拟化，只渲染视口内的十几行。
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { FolderOpen, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, FolderOpen, X } from 'lucide-react';
 import { listAiCacheFiles } from '../../api/aiToolCleanup';
 import { openInFolder } from '../../api/commands';
 import type { AiCacheFileList } from '../../types/aiToolCleanup';
 import { formatSize } from '../../utils/format';
+import { sortFilesBySizeOrTime, type FileListSortOrder } from '../../utils/fileSort';
 
 interface AiCacheFileModalProps {
   isOpen: boolean;
@@ -31,7 +32,13 @@ export function AiCacheFileModal({ isOpen, dirPath, dirName, onClose }: AiCacheF
   // 后端可能因为目录过大而截断（`truncated`），截断时必须告诉用户，
   // 否则"文件数 × 大小"和目录实际占用对不上，会被当成统计错误。
   const [listing, setListing] = useState<AiCacheFileList>({ files: [], truncated: false });
-  const files = listing.files;
+  /** 大小排序档位：default 保持后端顺序，点表头循环 降序 → 升序 → 默认。
+      缓存文件没有修改时间字段，排序工具的取时间回调用不到，传常量即可。 */
+  const [sortOrder, setSortOrder] = useState<FileListSortOrder>('default');
+  const files = useMemo(
+    () => sortFilesBySizeOrTime(listing.files, sortOrder, () => 0),
+    [listing.files, sortOrder],
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -39,6 +46,8 @@ export function AiCacheFileModal({ isOpen, dirPath, dirName, onClose }: AiCacheF
   useEffect(() => {
     if (!isOpen || !dirPath) {
       setListing({ files: [], truncated: false });
+      // 关闭或换目录时复位排序，避免下次打开还停在上一次的档位
+      setSortOrder('default');
       return;
     }
     let cancelled = false;
@@ -135,7 +144,31 @@ export function AiCacheFileModal({ isOpen, dirPath, dirName, onClose }: AiCacheF
         <div className="detail-table-head flex shrink-0 items-center gap-4 border-b border-[var(--border-color)] bg-[var(--bg-hover)] px-6 py-2 text-xs font-medium text-[var(--text-muted)]">
           <span className="w-10 shrink-0 text-center">#</span>
           <span className="flex-1">{t('aiTools.columnPath')}</span>
-          <span className="w-24 text-right">{t('aiTools.columnSize')}</span>
+          {/* 大小列可点击排序：图标即状态 —— 双向箭头可排序未激活，单向上/下为升序/降序。
+              与社交专清明细用的是同一套循环语义（默认 → 降序 → 升序 → 默认）。 */}
+          <button
+            type="button"
+            onClick={() => setSortOrder((previous) => {
+              if (previous === 'size_desc') return 'size_asc';
+              if (previous === 'size_asc') return 'default';
+              return 'size_desc';
+            })}
+            title={t('aiTools.sortBySize')}
+            className={`flex w-24 shrink-0 items-center justify-end gap-1 transition-colors ${
+              sortOrder === 'size_desc' || sortOrder === 'size_asc'
+                ? 'text-[var(--brand-green)]'
+                : 'hover:text-[var(--text-primary)]'
+            }`}
+          >
+            {t('aiTools.columnSize')}
+            {sortOrder === 'size_desc' ? (
+              <ArrowDown className="h-3 w-3" />
+            ) : sortOrder === 'size_asc' ? (
+              <ArrowUp className="h-3 w-3" />
+            ) : (
+              <ArrowUpDown className="h-3 w-3 opacity-40" />
+            )}
+          </button>
           {/* 占位：与数据行的「打开文件夹」按钮对齐 */}
           <span className="w-5 shrink-0" />
         </div>

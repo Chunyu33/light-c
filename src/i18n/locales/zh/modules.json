@@ -199,6 +199,7 @@
       "noFiles": "这个目录里没有文件",
       "columnPath": "文件路径",
       "columnSize": "大小",
+      "sortBySize": "按大小排序",
       "openFolder": "在文件夹中打开"
     }
 }

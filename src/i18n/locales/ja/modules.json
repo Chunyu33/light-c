@@ -177,6 +177,7 @@
       "noFiles": "このフォルダーにファイルはありません",
       "columnPath": "ファイルパス",
       "columnSize": "サイズ",
+      "sortBySize": "サイズで並べ替え",
       "openFolder": "フォルダーで開く"
     }
 }

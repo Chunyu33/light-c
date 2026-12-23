@@ -736,6 +736,7 @@
       "noFiles": "這個目錄裡沒有檔案",
       "columnPath": "檔案路徑",
       "columnSize": "大小",
+      "sortBySize": "依大小排序",
       "openFolder": "在資料夾中開啟"
     }
 }

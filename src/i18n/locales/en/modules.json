@@ -177,6 +177,7 @@
       "noFiles": "No files in this folder",
       "columnPath": "File path",
       "columnSize": "Size",
+      "sortBySize": "Sort by size",
       "openFolder": "Show in folder"
     }
 }
