@@ -384,7 +384,7 @@ html.glass.has-wallpaper:not(.dark) .sidebar-nav::before {
 
 /* 顶栏底部投影在亮壁纸上也加深一档：侧栏/卡片都有影，顶栏不能像贴纸。
    内侧白亮线沿用 --glass-edge（壁纸态浅色 0.8 白），和侧栏/卡片的反光边同语言。 */
-html.glass.has-wallpaper:not(.dark) .glass-header-bottom {
+html.glass.has-wallpaper:not(.dark) .glass-header-shell {
   box-shadow:
     inset 0 -1px 0 var(--glass-edge),
     0 1px 2px rgba(15, 23, 42, 0.1),
@@ -552,15 +552,23 @@ html.glass .glass-chrome:not(.sidebar-nav) {
   border-color: transparent;
 }
 
-/* ⚠️ 顶栏关掉 backdrop-filter。
-   原因不是性能，是**接缝**：TitleBar 和 DashboardHeader 是两个独立的 DOM，
-   各自带一层 backdrop-filter 就会各自独立采样背景，交界处出现 1px 的色差线 ——
-   表现为"header 下方那条线"，而且内容一滚动、背景一变它就更明显
-   （Evan 连着两次反馈这条线）。
-   而顶栏背后是固定的背景渐变、没有内容在它下面滚动（内容在 main 的独立滚动容器里），
-   模糊一层渐变不产生任何视觉变化 —— 关掉它观感不变，接缝直接消失。 */
+/* 顶栏是一整片玻璃：TitleBar + DashboardHeader 被包在 .glass-header-shell 里，
+   backdrop-filter 和底色只挂 shell 这一层 —— 一次采样，两个子组件之间没有接缝。
+   ⚠️ 不要再把 filter 挂回 .glass-header-top/.glass-header-bottom，
+   两个 DOM 各自采样必然在交界处出现 1px 色差线（Evan 反复反馈过）。 */
+html.glass .glass-header-shell {
+  background-color: var(--glass-chrome-bg);
+  /* 横向高光左右一致，两个组件拼接处不会错位（原来的理由，搬到 shell 照样成立） */
+  background-image: var(--glass-chrome-sheen);
+  -webkit-backdrop-filter: var(--glass-blur) var(--glass-mask-blur);
+  backdrop-filter: var(--glass-blur) var(--glass-mask-blur);
+}
+
 html.glass .glass-header-top,
 html.glass .glass-header-bottom {
+  /* 子组件保持透明、不采样背景，全部交给 shell */
+  background-color: transparent;
+  background-image: none;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
@@ -569,12 +577,11 @@ html.glass .glass-header-top {
   box-shadow: inset 0 1px 0 var(--glass-header-highlight);
 }
 
-html.glass .glass-header-bottom {
-  /* 底边做成和侧栏/主卡同一套「一明一暗」的复合轮廓线：
-     外沿用 --glass-surface-edge（和侧栏/卡片外轮廓同一条），内侧再压一道 --glass-edge
-     亮白高光 —— 亮色下读作白边，暗色下白光只有 0.18，读作「稍微暗一点」的线。
-     顶栏仍满宽、直角，不缩进、不圆角（Evan 明确否决过悬浮条）。 */
-  border-bottom-color: var(--glass-surface-edge);
+/* 底边线画在 shell 上（整块玻璃的最下沿），不画在子组件上 ——
+   子组件底边线会横在 TitleBar / DashboardHeader 接缝处，读作"隐约的分割线"。
+   外沿 --glass-surface-edge + 内侧 --glass-edge 亮白高光 = 侧栏/主卡同款轮廓。 */
+html.glass .glass-header-shell {
+  border-bottom: 1px solid var(--glass-surface-edge);
   box-shadow:
     inset 0 -1px 0 var(--glass-edge),
     0 1px 2px rgba(30, 41, 59, 0.05),
@@ -582,8 +589,9 @@ html.glass .glass-header-bottom {
 }
 
 /* 深色顶栏：浅色那套 rgba(30,41,59,…) 压在深底上等于没有，换成黑影 */
-html.dark.glass .glass-header-bottom {
+html.dark.glass .glass-header-shell {
   box-shadow:
+    inset 0 -1px 0 var(--glass-edge),
     0 1px 2px rgba(0, 0, 0, 0.35),
     0 8px 16px -10px rgba(0, 0, 0, 0.5);
 }
@@ -638,6 +646,18 @@ html.glass .glass-chrome {
   background-color: var(--glass-chrome-bg);
   /* 高光叠在底色上（不是替换）：横向渐变左右一致，两个顶栏 DOM 拼接处不会错位。 */
   background-image: var(--glass-chrome-sheen);
+}
+
+/* ⚠️ 必须放在 .glass-chrome 之后：顶栏子组件被包进 .glass-header-shell，
+   底色/高光/模糊全部由 shell 一层承担。这里再清一次，否则 .glass-chrome 的
+   0.2 白 + sheen 会在两个子组件上各画一遍，与 shell 叠加后交界处出现色差线
+   （Evan 反馈的"隐约分割线"）。特异性再加一层 class 确保压过通用规则。 */
+html.glass .glass-header-shell .glass-header-top,
+html.glass .glass-header-shell .glass-header-bottom {
+  background-color: transparent;
+  background-image: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 html.glass .glass-surface {

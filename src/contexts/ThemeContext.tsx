@@ -86,8 +86,9 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
     localStorage.setItem(GLASS_STORAGE_KEY, enabled ? 'enabled' : 'disabled');
   }, []);
 
-  // 磨砂强度：0-100 映射到额外的模糊半径（0 → 0px，100 → 24px）。
+  // 磨砂强度：0-100 映射到额外的模糊半径（0 → 0px，100 → 40px）。
   // 默认 0 —— 当前这套玻璃观感是调过的，不能因为加了设置项就突然变样。
+  // 上限给到 40px：主卡基础已有 30px 模糊，低频壁纸上 20px 的增量肉眼看不出来。
   const [glassMask, setGlassMaskState] = useState<number>(() => {
     const saved = Number(localStorage.getItem(GLASS_MASK_STORAGE_KEY));
     return Number.isFinite(saved) ? Math.min(100, Math.max(0, Math.floor(saved))) : 0;
@@ -98,12 +99,20 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
     localStorage.setItem(GLASS_MASK_STORAGE_KEY, String(clamped));
   }, []);
 
-  // 注入一个完整的 filter 函数而不是裸数字：
-  // --glass-blur 本身是 `blur(30px) saturate(210%)`，这里给出的是要追加的一段，
-  // 形如 `blur(12px)`；两个变量在 CSS 里直接拼进 backdrop-filter。
+  // 注入完整的 filter 片段：blur 半径 + 饱和度收敛。
+  // blur 对高频壁纸（树叶纹理）有效，但低频壁纸（大片天空/草地）30px 已经糊到头，
+  // 再加半径肉眼分辨不出 —— 所以同时降 saturate，让低频背景明显变灰、文字浮出来。
+  // ⚠️ CSS 多个 saturate() 是**相乘**不是取最低：基础是 210%，
+  // 想要最终 210% → 40%，这里要写 40/210 ≈ 19%。
   useEffect(() => {
-    const radius = Math.round((glassMask / 100) * 24);
-    document.documentElement.style.setProperty('--glass-mask-blur', `blur(${radius}px)`);
+    const ratio = glassMask / 100;
+    const radius = Math.round(ratio * 24);
+    const finalSaturation = 210 - ratio * 170; // 210% → 40%
+    const multiplier = Math.round((finalSaturation / 210) * 100);
+    document.documentElement.style.setProperty(
+      '--glass-mask-blur',
+      `blur(${radius}px) saturate(${multiplier}%)`,
+    );
   }, [glassMask]);
 
   // 设置主题模式

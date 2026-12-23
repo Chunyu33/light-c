@@ -63,7 +63,10 @@ function DashboardContent() {
   // 模块实例常驻挂载，切换菜单只改可见性，扫描结果和本地状态才能保留。
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [visibleModuleId, setVisibleModuleId] = useState(settings.activeModuleId);
-  const [transitionModuleId, setTransitionModuleId] = useState(settings.activeModuleId);
+  /* 切页时短暂记住"正在播入场动画"的模块；动画结束清成 null。
+     显式写 string | null：默认值来自模块 id 联合类型，不清类型的话
+     onAnimationEnd 里没法赋 null（曾因此编译失败）。 */
+  const [transitionModuleId, setTransitionModuleId] = useState<string | null>(settings.activeModuleId);
   const [pageTransitionSequence, setPageTransitionSequence] = useState(0);
   const visibleModuleIdRef = useRef(settings.activeModuleId);
 
@@ -93,18 +96,23 @@ function DashboardContent() {
       data-wallpaper-surface
       className="h-screen flex flex-col bg-[var(--bg-base)] overflow-hidden select-none"
     >
-      {/* 自定义标题栏 */}
-      <TitleBar
-        onSettingsClick={() => setShowSettings(true)}
-        onDebugClick={() => setIsDebugOpen(true)}
-      />
+      {/* 顶栏整体：TitleBar + DashboardHeader 是两个组件，但视觉上必须是一整片玻璃。
+          玻璃态下把 backdrop-filter 和底色挂在这一层，两个子组件各自不再采样背景 ——
+          否则两块各自采样会在交界处出现 1px 色差线（Evan 反复反馈"中间很别扭"）。
+          shrink-0：两块高度固定，flex 布局下不能被压缩。 */}
+      <div className="glass-header-shell shrink-0">
+        <TitleBar
+          onSettingsClick={() => setShowSettings(true)}
+          onDebugClick={() => setIsDebugOpen(true)}
+        />
 
-      {/* 顶部统计栏 */}
-      <DashboardHeader 
-        onOneClickScan={handleOneClickScan}
-        onShowWelcome={() => setShowWelcome(true)}
-        hideOneClickScan
-      />
+        {/* 顶部统计栏 */}
+        <DashboardHeader
+          onOneClickScan={handleOneClickScan}
+          onShowWelcome={() => setShowWelcome(true)}
+          hideOneClickScan
+        />
+      </div>
 
       {/* 设置弹窗 */}
       <SettingsModal isOpen={showSettings} onClose={() => setShowSettings(false)} />
@@ -155,6 +163,21 @@ function DashboardContent() {
                         : 'hidden'
                     }
                     style={isActivePage ? { contentVisibility: 'auto' } : undefined}
+                    onAnimationEnd={(event) => {
+                      /* 入场动画用 animation-fill-mode: both，结束后 transform 会常驻；
+                         带 transform 的容器会变成独立合成层，里面玻璃卡片的 backdrop-filter
+                         采不到层外的壁纸 —— 磨砂滑杆对主卡因此完全无效（实测复现）。
+                         动画一结束就清掉 transitionModuleId，让容器回到普通绘制层。
+                         ⚠️ 只看事件目标是容器本身：PageTransitionAccent 的流光动画会冒泡
+                         到这里，但它跑 560ms，比 220ms 的入场动画晚，提前清会截断入场。 */
+                      if (
+                        event.target === event.currentTarget &&
+                        isActivePage &&
+                        transitionModuleId === moduleConfig.id
+                      ) {
+                        setTransitionModuleId(null);
+                      }
+                    }}
                   >
                     <PageTransitionAccent active={isActivePage && transitionModuleId === moduleConfig.id} />
                     <ModuleComponent isPageActive={isActivePage} />
