@@ -99,21 +99,29 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
     localStorage.setItem(GLASS_MASK_STORAGE_KEY, String(clamped));
   }, []);
 
-  // 注入完整的 filter 片段：blur 半径 + 饱和度收敛。
-  // blur 对高频壁纸（树叶纹理）有效，但低频壁纸（大片天空/草地）30px 已经糊到头，
-  // 再加半径肉眼分辨不出 —— 所以同时降 saturate，让低频背景明显变灰、文字浮出来。
-  // ⚠️ CSS 多个 saturate() 是**相乘**不是取最低：基础是 210%，
-  // 想要最终 210% → 40%，这里要写 40/210 ≈ 19%。
+  // 两套变量分开注入，原因：侧栏基础没有 blur，主卡/顶栏基础已有 blur(30px) saturate(210%)。
+  // 之前只注入「增量」片段，在低频壁纸上 30px 已糊到极限、再叠 saturate 肉眼分辨不出 ——
+  // 用户看到的就是"只有侧栏跟着变"。现在给主卡/顶栏注入**完整 filter**，直接替换基础值。
   useEffect(() => {
     const ratio = glassMask / 100;
-    const radius = Math.round(ratio * 24);
-    const finalSaturation = 210 - ratio * 170; // 210% → 40%
-    const multiplier = Math.round((finalSaturation / 210) * 100);
-    document.documentElement.style.setProperty(
+    const root = document.documentElement;
+    // 侧栏：从清晰直接走到明显模糊
+    const sideRadius = Math.round(ratio * 28);
+    const sideSaturation = Math.round(100 - ratio * 60);
+    root.style.setProperty(
       '--glass-mask-blur',
-      `blur(${radius}px) saturate(${multiplier}%)`,
+      `blur(${sideRadius}px) saturate(${sideSaturation}%)`,
     );
-  }, [glassMask]);
+    // 主卡 / 顶栏：完整替换，0 档 = 当前观感，100 档 = 强磨砂。
+    // 基础饱和深浅不同（浅 210% / 深 175%），0 档必须对齐，否则切主题会突然变色。
+    const baseSaturation = theme === 'dark' ? 175 : 210;
+    const panelRadius = Math.round(30 + ratio * 45);
+    const panelSaturation = Math.round(baseSaturation - ratio * (baseSaturation - 25));
+    root.style.setProperty(
+      '--glass-panel-filter',
+      `blur(${panelRadius}px) saturate(${panelSaturation}%)`,
+    );
+  }, [glassMask, theme]);
 
   // 设置主题模式
   const setMode = useCallback((newMode: ThemeMode) => {

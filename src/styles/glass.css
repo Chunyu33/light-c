@@ -16,6 +16,9 @@
   --glass-blur: none;
   /* 磨砂增量：ThemeContext 按设置注入 blur(Npx)，默认 0 不改变观感 */
   --glass-mask-blur: blur(0px);
+  /* 主卡/顶栏的完整 filter，直接替换基础值（叠加增量在低频壁纸上没有可见反馈）；
+     默认值 = 当前基础观感，JS 注入前的一帧也不会闪 */
+  --glass-panel-filter: blur(30px) saturate(210%);
 }
 
 /* 浅色玻璃：半透明白表面。悬停态比卡片略暗，保持与关闭态一致的反馈方向 */
@@ -528,6 +531,14 @@ html.dark.glass body::after {
   backdrop-filter: var(--glass-blur) var(--glass-mask-blur);
 }
 
+/* 主卡用**完整 filter 变量**：滑杆直接替换 blur/saturate，而不是在 blur(30px)
+   基础上叠加 —— 低频壁纸在 30px 时已糊到极限，叠加任何增量都看不出变化
+   （Evan 反复反馈"主内容区没跟着变"）。0 档注入值与当前基础观感一致。 */
+html.glass .glass-surface {
+  -webkit-backdrop-filter: var(--glass-panel-filter);
+  backdrop-filter: var(--glass-panel-filter);
+}
+
 /* 玻璃表面配方：大扩散柔和投影 + 顶部内高光，变量在 .glass 块里按明暗各给一套。
    规则整体挂在 html.glass 下，关闭玻璃时选择器不匹配、完全不影响原有阴影，
    所以不需要在组件里做任何开关判断。 */
@@ -560,11 +571,10 @@ html.glass .glass-header-shell {
   background-color: var(--glass-chrome-bg);
   /* 横向高光左右一致，两个组件拼接处不会错位（原来的理由，搬到 shell 照样成立） */
   background-image: var(--glass-chrome-sheen);
-  -webkit-backdrop-filter: var(--glass-blur) var(--glass-mask-blur);
-  backdrop-filter: var(--glass-blur) var(--glass-mask-blur);
+  /* 顶栏与主卡同一套完整 filter 变量，滑杆拉高时一起变 */
+  -webkit-backdrop-filter: var(--glass-panel-filter);
+  backdrop-filter: var(--glass-panel-filter);
 }
-
-html.glass .glass-header-top,
 html.glass .glass-header-bottom {
   /* 子组件保持透明、不采样背景，全部交给 shell */
   background-color: transparent;
