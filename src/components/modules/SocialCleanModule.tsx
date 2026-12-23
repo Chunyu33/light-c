@@ -1321,8 +1321,9 @@ function FileListModal({
                 {` (${visibleDeletablePaths.length.toLocaleString()})`}
               </button>
             </div>
-            {/* 表头只保留分隔数据行的下边框：去掉底色带，玻璃模式下少一层「色块」感 */}
-            <div className="px-6 py-2 border-b border-[var(--border-color)] flex items-center gap-4 text-xs font-medium text-[var(--text-muted)] shrink-0">
+            {/* 表头只保留分隔数据行的下边框：去掉底色带，玻璃模式下少一层「色块」感。
+                detail-table-head / detail-table-body 是玻璃态统一材质用的语义类，非玻璃态没有样式。 */}
+            <div className="detail-table-head px-6 py-2 border-b border-[var(--border-color)] flex items-center gap-4 text-xs font-medium text-[var(--text-muted)] shrink-0">
               <span className="w-8"></span>
               <span className="w-8 text-center">#</span>
               <span className="w-6"></span>
@@ -1369,7 +1370,7 @@ function FileListModal({
               </button>
               <span className="w-16"></span>
             </div>
-            <div ref={parentRef} className="flex-1 overflow-auto">
+            <div ref={parentRef} className="detail-table-body flex-1 overflow-auto">
               {visibleFiles.length === 0 ? (
                 // 空结果改用公共 EmptyState 占位（compact 档适配弹窗高度）：
                 // 空列表大多是筛选条件的产物，文案引导「换条件」而不是单纯说没数据

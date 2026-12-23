@@ -89,9 +89,11 @@ export function DiskSwitchModal({
                         onSelect(drive.drive_letter);
                         onClose();
                       }}
-                      className={`w-full rounded-xl border p-[0.86em] text-left transition-colors ${
+                      /* disk-option-card 是玻璃态专用的语义类：磁盘卡片是带文字和进度条的大块，
+                         不能跟弹窗里的小按钮一样被收成胶囊；选中态另给修饰类做绿瓷片。 */
+                      className={`disk-option-card w-full rounded-xl border p-[0.86em] text-left transition-colors ${
                         isSelected
-                          ? 'border-[var(--brand-green)] bg-[var(--brand-green)]/5'
+                          ? 'disk-option-card--selected border-[var(--brand-green)] bg-[var(--brand-green)]/5'
                           : 'border-[var(--border-color)] hover:bg-[var(--bg-hover)]'
                       }`}
                     >

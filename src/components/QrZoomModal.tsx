@@ -50,7 +50,9 @@ export function QrZoomButton({ src, alt, size, fading = false, onClick }: QrZoom
       type="button"
       onClick={onClick}
       aria-label={t('zoom')}
-      className="group block cursor-zoom-in overflow-hidden rounded-xl border border-[var(--border-color)] bg-white transition-all duration-200 hover:border-[var(--text-faint)] hover:shadow-md"
+      /* qr-zoom-button 是玻璃态专用语义类：这是带说明条的二维码卡片，
+         不能被弹窗内的小按钮胶囊规则收成药丸（说明条会被削成弧形）。 */
+      className="qr-zoom-button group block cursor-zoom-in overflow-hidden rounded-xl border border-[var(--border-color)] bg-white transition-all duration-200 hover:border-[var(--text-faint)] hover:shadow-md"
     >
       <div style={{ width: size, height: size }}>
         <img

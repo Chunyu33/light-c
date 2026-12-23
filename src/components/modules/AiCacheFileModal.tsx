@@ -130,8 +130,9 @@ export function AiCacheFileModal({ isOpen, dirPath, dirName, onClose }: AiCacheF
           </button>
         </div>
 
-        {/* 表头行：列宽与数据行对齐，序号列居中 */}
-        <div className="flex shrink-0 items-center gap-4 border-b border-[var(--border-color)] bg-[var(--bg-hover)] px-6 py-2 text-xs font-medium text-[var(--text-muted)]">
+        {/* 表头行：列宽与数据行对齐，序号列居中。
+            detail-table-head / detail-table-body 是玻璃态下统一材质用的语义类，非玻璃态没有样式。 */}
+        <div className="detail-table-head flex shrink-0 items-center gap-4 border-b border-[var(--border-color)] bg-[var(--bg-hover)] px-6 py-2 text-xs font-medium text-[var(--text-muted)]">
           <span className="w-10 shrink-0 text-center">#</span>
           <span className="flex-1">{t('aiTools.columnPath')}</span>
           <span className="w-24 text-right">{t('aiTools.columnSize')}</span>
@@ -139,7 +140,7 @@ export function AiCacheFileModal({ isOpen, dirPath, dirName, onClose }: AiCacheF
           <span className="w-5 shrink-0" />
         </div>
 
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto">
+        <div ref={scrollRef} className="detail-table-body min-h-0 flex-1 overflow-auto">
           {loading ? (
             <div className="flex h-32 items-center justify-center text-sm text-[var(--text-muted)]">
               {t('aiTools.loadingFiles')}

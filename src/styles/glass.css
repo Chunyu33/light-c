@@ -861,58 +861,46 @@ html.dark.glass .glass-nav-pane {
 /* 大尺寸弹窗（设置 / 赞助 / 各模块的明细弹窗）：用浮层底色 + 双层投影 + 顶部高光。
    1px 描边用 box-shadow 画，不用 border —— border 会挤掉 2px 内容宽度，弹窗内是表格/列表，
    宽度一变就会换行。 */
+/* 弹窗外壳与设置页共用一套材质（近纯色底 + 细亮边 + 明显投影），
+   所有弹窗都挂 .glass-dialog，一处收口；设置页只保留它特有的导航/段块规则。
+   ⚠️ 弹窗内部保持实色：玻璃态下 --bg-card / --bg-elevated 是半透明的，
+   那是给"铺在应用背景上的卡片"用的，出现在弹窗里会变成"半透明叠半透明"，
+   表格行和表头都能透出背后内容（Evan："内容太透"）。这里在作用域内重定义，
+   组件一行不用改。悬停色也必须是实色，否则 hover 时像蒙了一层灰玻璃。
+   ⚠️ 弹窗**不带** backdrop-filter：带它时内部任何 hover 都会触发重新采样，
+   表现为"鼠标一移上去整块弹窗闪暗一下"（Evan 连着反馈过两次）。
+   玻璃读感由底色层次 + 边缘高光 + 投影承担，稳定性 > 那点磨砂。 */
 html.glass .glass-dialog {
-  background-color: var(--glass-modal-bg);
-  /* ⚠️ 弹窗**内部**的内容表面必须回到实色。
-     玻璃态下 --bg-card / --bg-elevated 是半透明的（0.42 / 0.5），
-     那套值是给"铺在应用背景上的卡片"用的；一旦它们出现在弹窗内部，
-     就是"半透明底上再叠半透明"，层层透出背后的应用界面 ——
-     表格行、表头全变成能看到背后内容的薄片（Evan："内容太透"）。
-     iOS 也是这个分工：玻璃只做 sheet 的外壳，内容区是实色。
-
-     变量在 .glass-dialog 作用域内重定义，组件一行不用改。 */
-  /* ⚠️ 用"比纯白略灰"的实色，不是 #ffffff：
-     纯白的表头压在磨砂弹窗底上会形成一块刺眼的亮片（Evan："表头白色很抢眼"）。
-     内部表面统一落在 #f6f8f8 / #fbfcfc，和弹窗底的明度差控制在 6 级以内。 */
-  --bg-card: #f6f8f8;
-  --bg-elevated: #fbfcfc;
+  --bg-card: #f6f7f7;
+  --bg-elevated: #ffffff;
   --bg-input: #ffffff;
-  /* ⚠️ 悬停/选中底色必须是**实色**，不能是半透明。
-     玻璃态全局的 --bg-hover 是 rgba(255,255,255,.6)（在玻璃面上"再提亮"），
-     压在弹窗内的实色底上等于没有反馈；
-     而写成 rgba(15,23,42,.05) 这种半透明黑更糟 —— 它自己还会透出背后的弹窗底，
-     hover 时那一行像蒙了一层灰玻璃（Evan："hover 之后出现一层暗一点的透明色背景"）。
-     实色灰才对：不透明、不叠色、不脏。 */
-  --bg-hover: #ebeeee;
-  --bg-active: #e2e6e7;
-  /* ⚠️ 弹窗**不带** backdrop-filter。
-     带它的时候，内部任何 hover 都会触发重绘，浏览器重新采样背后的遮罩 ——
-     表现为"鼠标一移上去，整块弹窗闪暗一下"，而且换颜色值怎么改都还在，
-     因为根因不是颜色（Evan 连着两轮反馈，上一轮我按颜色猜是错的）。
-     弹窗是"悬停在上面操作"的界面，稳定性 > 那点磨砂。
-     透明感由 --glass-modal-bg 的不透明度控制，玻璃读感由边缘高光和描边负责。 */
+  --bg-hover: #edeff0;
+  --bg-active: #e4e8e8;
+  --border-color: rgba(15, 23, 42, 0.08);
+  --border-muted: rgba(15, 23, 42, 0.05);
+  --glass-item-border: rgba(15, 23, 42, 0.09);
+  background-color: #f1f2f2;
   box-shadow:
-    0 0 0 1px var(--glass-panel-border),
-    /* 上沿反光比顶栏更明确：弹窗是浮在遮罩上的玻璃板，边缘是唯一能表达"厚度"的地方。
-       再加一道下沿暗边，上下都有交代，读起来才不是一张白纸。 */
-    inset 0 1px 0 rgba(255, 255, 255, 0.85),
-    inset 0 -1px 0 rgba(15, 23, 42, 0.06),
-    0 10px 30px -14px rgba(30, 41, 59, 0.25);
+    0 0 0 1px rgba(255, 255, 255, 0.9),
+    0 0 0 2px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 24px 60px -22px rgba(15, 23, 42, 0.3);
 }
 
 html.dark.glass .glass-dialog {
-  /* 暗色同理：内部回到实色，只留弹窗外壳是磨砂。
-     深色下"半透明叠半透明"比浅色更糟 —— 背后的亮色内容会直接透进行里。 */
-  --bg-card: #2c2c2c;
-  --bg-elevated: #313131;
-  --bg-input: #262626;
-  --bg-hover: #383838;
-  --bg-active: #3f3f3f;
+  --bg-card: #1b1b1d;
+  --bg-elevated: #262629;
+  --bg-input: #262629;
+  --bg-hover: #2a2a2e;
+  --bg-active: #323237;
+  --border-color: rgba(255, 255, 255, 0.1);
+  --border-muted: rgba(255, 255, 255, 0.06);
+  --glass-item-border: rgba(255, 255, 255, 0.12);
+  background-color: #141416;
   box-shadow:
-    0 0 0 1px var(--glass-panel-border),
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.4),
-    0 10px 30px -14px rgba(0, 0, 0, 0.5);
+    0 0 0 1px rgba(255, 255, 255, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 24px 60px -18px rgba(0, 0, 0, 0.75);
 }
 
 /* 弹窗内的按钮统一胶囊：所有确认弹窗、设置弹窗和模块明细弹窗都挂了 .glass-dialog，
@@ -1336,46 +1324,9 @@ html.glass [data-titlebar-control] {
 }
 
 /* ===== 设置弹窗（液态玻璃）=====
-   设置页不放壁纸，靠「底色层次 + 细亮边 + 投影 + 留白」立住玻璃感，
-   而不是靠透明度或满屏横线（对照手机端设置页：近纯色底 + 浮起的瓷片/深灰胶囊）。
-   所有规则限定在 .settings-dialog 内，其他复用 .glass-dialog 的弹窗不受影响。 */
-
-/* 浅色：白瓷外壳 + 略深的导航区 + 更亮一档的白色段块。
-   外壳改实色是刻意的 —— 背后的壁纸透过设置弹窗只会让文字和横线更脏。 */
-html.glass .settings-dialog {
-  --bg-card: #f6f7f7;
-  --bg-elevated: #ffffff;
-  --bg-input: #ffffff;
-  --bg-hover: #edeff0;
-  --bg-active: #e4e8e8;
-  --border-color: rgba(15, 23, 42, 0.08);
-  --border-muted: rgba(15, 23, 42, 0.05);
-  --glass-item-border: rgba(15, 23, 42, 0.09);
-  background-color: #f1f2f2;
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.9),
-    0 0 0 2px rgba(15, 23, 42, 0.05),
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 24px 60px -22px rgba(15, 23, 42, 0.3);
-}
-
-/* 深色：近黑外壳 + 亮一档的深灰导航与段块（手机端深色玻璃的方向），
-   细白边 + 黑影负责把层次从黑底上切开。 */
-html.dark.glass .settings-dialog {
-  --bg-card: #1b1b1d;
-  --bg-elevated: #262629;
-  --bg-input: #262629;
-  --bg-hover: #2a2a2e;
-  --bg-active: #323237;
-  --border-color: rgba(255, 255, 255, 0.1);
-  --border-muted: rgba(255, 255, 255, 0.06);
-  --glass-item-border: rgba(255, 255, 255, 0.12);
-  background-color: #141416;
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 24px 60px -18px rgba(0, 0, 0, 0.75);
-}
+   外壳材质已上提到 .glass-dialog（所有弹窗共用），这里只留设置页特有的部分：
+   不放壁纸，靠「底色层次 + 细亮边 + 投影 + 留白」立住玻璃感，
+   对照手机端设置页：近纯色底 + 浮起的瓷片/深灰胶囊。 */
 
 /* 左侧导航：靠底色的轻微明度差分区，不再画竖分割线 */
 html.glass .settings-dialog .glass-nav-pane {
@@ -1404,6 +1355,117 @@ html.glass .settings-dialog .settings-content .glass-block {
 }
 
 html.dark.glass .settings-dialog .settings-content .glass-block {
+  background-color: #242427;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.14),
+    0 1px 3px rgba(0, 0, 0, 0.45),
+    0 10px 24px -10px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+/* ===== 磁盘切换弹窗的分区卡片 =====
+   它们带文字和使用率条，不能跟弹窗里的小按钮一样被收成胶囊；
+   玻璃态下做成浮起的白瓷片 / 深灰片，选中态换成绿瓷片。
+   ⚠️ 选择器必须比全局 `.glass-dialog button` 多一段 class，否则圆角会被胶囊规则压过。 */
+html.glass .glass-dialog button.disk-option-card {
+  border-radius: 0.75rem;
+  background-color: #ffffff;
+  border-color: rgba(15, 23, 42, 0.06);
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.06),
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 8px 20px -10px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+html.glass .glass-dialog button.disk-option-card--selected {
+  background-color: #f1faf4;
+  border-color: var(--brand-green);
+  box-shadow:
+    0 0 0 1px var(--brand-green),
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 8px 20px -10px rgba(7, 193, 96, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+html.dark.glass .glass-dialog button.disk-option-card {
+  background-color: #242427;
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.14),
+    0 1px 3px rgba(0, 0, 0, 0.45),
+    0 10px 24px -10px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+html.dark.glass .glass-dialog button.disk-option-card--selected {
+  background-color: #1d2b22;
+  border-color: var(--brand-green);
+}
+
+/* 二维码卡片（赞助弹窗 / 设置页赞助区块共用 QrZoomButton）：
+   同样是带说明条的大块按钮，不能被收成胶囊；保留白底瓷片（二维码本身需要白底），
+   只补细边 + 接触影 + 柔影 + 顶高光，跟段块同一套材质语言。 */
+html.glass .glass-dialog button.qr-zoom-button {
+  border-radius: 0.75rem;
+  border-color: rgba(15, 23, 42, 0.06);
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.06),
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 8px 20px -10px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+html.dark.glass .glass-dialog button.qr-zoom-button {
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.14),
+    0 1px 3px rgba(0, 0, 0, 0.45),
+    0 10px 24px -10px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+/* 二维码保持白底（扫码需要），所以说明条文字不能用主题变量：
+   深色玻璃下 --text-muted 被提亮到 #bababa，压在白底上几乎看不见。 */
+html.glass .glass-dialog button.qr-zoom-button span {
+  color: #64748b;
+}
+
+/* ===== 详情弹窗（社交专清 / AI 缓存）：复用设置页的段块材质 =====
+   表头 + 列表连成一块浮起的瓷片，跟设置页的 .glass-block 同一套语言（细边 + 接触影 + 柔影 + 顶高光）。
+   ⚠️ 分隔线只透明化弹窗的**直接子元素**（标题区/表头/底栏）——
+   复选框未选中态也用 --border-color，直接把变量改成 transparent 会让复选框消失。 */
+html.glass .social-detail-modal > [class*='border-b'],
+html.glass .ai-cache-modal > [class*='border-b'] {
+  border-bottom-color: transparent;
+}
+
+html.glass .social-detail-modal > [class*='border-t'],
+html.glass .ai-cache-modal > [class*='border-t'] {
+  border-top-color: transparent;
+}
+
+html.glass .detail-table-head,
+html.glass .detail-table-body {
+  margin-inline: 1rem;
+  background-color: #ffffff;
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.06),
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 8px 20px -10px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+html.glass .detail-table-head {
+  border-radius: 0.75rem 0.75rem 0 0;
+}
+
+html.glass .detail-table-body {
+  border-radius: 0 0 0.75rem 0.75rem;
+}
+
+html.dark.glass .detail-table-head,
+html.dark.glass .detail-table-body {
   background-color: #242427;
   box-shadow:
     0 0 0 1px rgba(255, 255, 255, 0.14),
