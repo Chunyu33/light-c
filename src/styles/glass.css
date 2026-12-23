@@ -995,14 +995,16 @@ html.glass .settings-tab {
    （Evan 圈出来要和设置弹窗统一）。
    这里补渐变 + 顶部内高光 + 底部内暗边，和选中项共用同一套材质语言，
    只是强度低一档（悬停不该比选中更显眼）。 */
-html.glass .sidebar-nav__item:not(.sidebar-nav__item--active):hover {
+html.glass .sidebar-nav__item:not(.sidebar-nav__item--active):hover,
+html.glass .settings-tab:not(.settings-tab--active):hover {
   background: linear-gradient(to bottom, rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0.48));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.65),
     inset 0 -1px 0 rgba(15, 23, 42, 0.04);
 }
 
-html.dark.glass .sidebar-nav__item:not(.sidebar-nav__item--active):hover {
+html.dark.glass .sidebar-nav__item:not(.sidebar-nav__item--active):hover,
+html.dark.glass .settings-tab:not(.settings-tab--active):hover {
   background: linear-gradient(to bottom, rgba(255, 255, 255, 0.15), rgba(255, 255, 255, 0.07));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.12),
@@ -1326,27 +1328,133 @@ html.glass [data-titlebar-control] {
   border-radius: 0.45em;
 }
 
-/* ===== 设置页里的"段"与"操作控件"（液态玻璃）=====
-   两个问题（Evan 直接指出）：
-   ① **段没了**：页面里的块用的是 `bg-[var(--bg-main)]`，而玻璃主题下 --bg-main 是 transparent，
-      于是整页糊成一整片，"一块块的段落感"消失；
-   ② **操作控件**（按钮 / 输入框 / 下拉）还是"灰边 + 实底"的普通窗口样子。
+/* ===== 设置弹窗（液态玻璃）=====
+   设置页不放壁纸，靠「底色层次 + 细亮边 + 投影 + 留白」立住玻璃感，
+   而不是靠透明度或满屏横线（对照手机端设置页：近纯色底 + 浮起的瓷片/深灰胶囊）。
+   所有规则限定在 .settings-dialog 内，其他复用 .glass-dialog 的弹窗不受影响。 */
 
-   处理原则：**只补一层很轻的玻璃面、把灰边换成白反光边** ——
-   不改组件结构、不动任何分隔线、不碰弹窗外壳（外壳继续保持原来的半透明）。
-*/
-html.glass .settings-content .glass-block {
-  background-color: var(--glass-surface-bg);
+/* 浅色：白瓷外壳 + 略深的导航区 + 更亮一档的白色段块。
+   外壳改实色是刻意的 —— 背后的壁纸透过设置弹窗只会让文字和横线更脏。 */
+html.glass .settings-dialog {
+  --bg-card: #f6f7f7;
+  --bg-elevated: #ffffff;
+  --bg-input: #ffffff;
+  --bg-hover: #edeff0;
+  --bg-active: #e4e8e8;
+  --border-color: rgba(15, 23, 42, 0.08);
+  --border-muted: rgba(15, 23, 42, 0.05);
+  --glass-item-border: rgba(15, 23, 42, 0.09);
+  background-color: #f1f2f2;
   box-shadow:
-    0 0 0 1px var(--glass-item-border),
-    var(--glass-inner);
+    0 0 0 1px rgba(255, 255, 255, 0.9),
+    0 0 0 2px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 24px 60px -22px rgba(15, 23, 42, 0.3);
 }
 
-/* ⚠️ 这条只改「控件自己的边框颜色」：
-   - 图标按钮本来没有边框 → 天然不受影响；
-   - 行的分隔线挂在 div/span 的 border-t/b 上，不在 button/input 上 → 不会被误伤（上次的教训）。 */
-html.glass .settings-content :is(button, input, select, textarea) {
+/* 深色：近黑外壳 + 亮一档的深灰导航与段块（手机端深色玻璃的方向），
+   细白边 + 黑影负责把层次从黑底上切开。 */
+html.dark.glass .settings-dialog {
+  --bg-card: #1b1b1d;
+  --bg-elevated: #262629;
+  --bg-input: #262629;
+  --bg-hover: #2a2a2e;
+  --bg-active: #323237;
+  --border-color: rgba(255, 255, 255, 0.1);
+  --border-muted: rgba(255, 255, 255, 0.06);
+  --glass-item-border: rgba(255, 255, 255, 0.12);
+  background-color: #141416;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 24px 60px -18px rgba(0, 0, 0, 0.75);
+}
+
+/* 左侧导航：靠底色的轻微明度差分区，不再画竖分割线 */
+html.glass .settings-dialog .glass-nav-pane {
+  background-color: #eaebeb;
+  border-right-color: transparent;
+}
+
+html.dark.glass .settings-dialog .glass-nav-pane {
+  background-color: #1c1c1f;
+}
+
+/* 内容区标题栏同样去掉底边横线，保留留白 */
+html.glass .settings-dialog .settings-content > div:first-child {
+  border-bottom-color: transparent;
+}
+
+/* 段块：真正的"浮起小片"—— 细边 + 接触影 + 柔影 + 顶高光。
+   ⚠️ 无层规则压过组件上的 bg-[var(--bg-main)]（玻璃态下它是 transparent）。 */
+html.glass .settings-dialog .settings-content .glass-block {
+  background-color: #ffffff;
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.06),
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 8px 20px -10px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+html.dark.glass .settings-dialog .settings-content .glass-block {
+  background-color: #242427;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.14),
+    0 1px 3px rgba(0, 0, 0, 0.45),
+    0 10px 24px -10px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+/* 分组改由留白和块阴影承担，去掉密密麻麻的横线。
+   只改分隔线元素的 border-*-color，不动控件自己的四边 border，也不改宽度避免布局跳动。 */
+html.glass .settings-dialog .settings-content [class*="border-t"] {
+  border-top-color: transparent;
+}
+
+html.glass .settings-dialog .settings-content [class*="border-b"] {
+  border-bottom-color: transparent;
+}
+
+html.glass .settings-dialog .settings-content [class*="border-l"] {
+  border-left-color: transparent;
+}
+
+html.glass .settings-dialog .settings-content [class*="border-r"] {
+  border-right-color: transparent;
+}
+
+html.glass .settings-dialog .settings-content [class*="divide-y"] > :not([hidden]) ~ :not([hidden]) {
+  border-top-color: transparent;
+}
+
+/* 操作控件：胶囊化 + 细边，对齐手机端的圆角小片语言。
+   ⚠️ 只改 button（不碰 input/textarea），避免把多行输入框削成胶囊。 */
+html.glass .settings-dialog .settings-content :is(button, input, select, textarea) {
   border-color: var(--glass-item-border);
+}
+
+html.glass .settings-dialog .settings-content button {
+  border-radius: 999px;
+}
+
+/* 段内的分段控制器改内凹小槽，按钮胶囊浮在其中 */
+html.glass .settings-dialog .settings-content .rounded-xl.p-1 {
+  background-color: #eceeed;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+html.dark.glass .settings-dialog .settings-content .rounded-xl.p-1 {
+  background-color: #1a1a1c;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+/* 可点击段块（如「更新日志」整行链接）hover 时抬起 */
+html.glass .settings-dialog .settings-content a.glass-block:hover {
+  box-shadow:
+    0 0 0 1px var(--glass-edge),
+    0 1px 3px rgba(15, 23, 42, 0.08),
+    0 10px 22px -10px rgba(15, 23, 42, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
 }
 
 
@@ -1370,17 +1478,6 @@ html.glass .ai-panel {
   transform: translateZ(0);
 }
 
-
-/* 设置页里**可点击的段块**（如「更新日志」那个整行链接）：
-   玻璃态下背景被上面那条 .settings-content .glass-block 规则接管了，
-   Tailwind 的 hover:bg-* 优先级不够，hover 会完全没反馈 ——
-   这里补一个"抬起"的反馈（边框变亮 + 投影加重），而不是换底色，和胶囊/卡片的语言一致。 */
-html.glass .settings-content a.glass-block:hover {
-  box-shadow:
-    0 0 0 1px var(--glass-edge),
-    var(--glass-shadow),
-    var(--glass-inner);
-}
 
 /* ===== 侧边栏列表的滚动条：比全局更细、更淡 =====
    ⚠️ Chromium 121+ 里，只要 `scrollbar-width` **或** `scrollbar-color` 有一个不是
