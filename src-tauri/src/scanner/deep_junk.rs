@@ -21,6 +21,7 @@ use tauri::{Emitter, Window};
 use walkdir::WalkDir;
 
 use super::{CategoryScanResult, FileInfo, JunkCategory};
+use crate::cleaner::safety_constants::{contains_relative_path_segment, is_cbs_persist_archive};
 
 const DEEP_JUNK_PAGE_SIZE: usize = 500;
 // 深度扫描耗时长，用户扫描后还需浏览分类和翻页，会话保留 60 分钟避免过早失效。
@@ -828,13 +829,18 @@ fn system_level_cache_roots(root: &Path) -> Vec<PathBuf> {
         root.join("Windows.old"),
         root.join("$Windows.~BT"),
         root.join("$Windows.~WS"),
+        // 功能升级媒体残留：与 Windows.old 同性质，系统托管、只展示不删除。
+        root.join("$GetCurrent"),
+        // 更新暂存残留：每次更新尝试都会重建，安装进行中由更新活动检测兜底。
+        root.join("$WinREAgent"),
         root.join("ProgramData\\Microsoft\\Windows\\WER"),
         root.join("ProgramData\\Microsoft\\Windows Defender\\LocalCopy"),
         root.join("ProgramData\\Microsoft\\Windows Defender\\Support"),
         // Defender 扫描历史目录（扫描结束后自动重建），与 Windows 清理向导的 Defender 项一致。
         root.join("ProgramData\\Microsoft\\Windows Defender\\Scans\\History\\Service"),
         root.join("Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\FontCache"),
-        root.join("Windows\\Installer\\$PatchCache$"),
+        // 刻意不加 Windows\Installer\$PatchCache$：Windows\Installer 属规则文档黑名单
+        // （MSI 缓存，删了已装软件无法卸载/修复），快速扫描也一直没扫它。
         root.join("Windows\\System32\\d3d_cache"),
         // 系统级临时缓存：更新回滚暂存、内核崩溃报告（深度受限，见下）、
         // Windows Update 与应用商店日志。这些目录只包含可重建的诊断/更新数据。
@@ -1227,6 +1233,10 @@ fn current_unix_timestamp() -> i64 {
 
 /// 判断路径是否属于深度清理允许的高置信度目录。
 pub fn is_deep_junk_path(path: &str) -> bool {
+    // 白名单是子串匹配，含 `..` 的路径可以借 `Download\..\Database` 绕过，必须直接拒绝。
+    if contains_relative_path_segment(path) {
+        return false;
+    }
     super::recycle_bin::is_current_user_entry_path(path) || match_deep_junk_category(path).is_some()
 }
 
@@ -1244,10 +1254,12 @@ const JUNK_PATH_HINTS: &[&str] = &[
     "\\appdata\\",
     "\\windows\\",
     "\\programdata\\",
-    // 旧系统残留：目录名本身就是关键字，不以 \windows\ 开头
+    // 旧系统残留与升级/更新暂存：目录名本身就是关键字，不以 \windows\ 开头
     "\\windows.old\\",
     "\\$windows.~bt\\",
     "\\$windows.~ws\\",
+    "\\$getcurrent\\",
+    "\\$winreagent\\",
     // 浏览器与第三方应用的缓存不一定放在 AppData 下
     // （实测用例：E://Google//Chrome//User Data\Default\Cache 同样要算浏览器缓存）
     "\\google\\",
@@ -1361,6 +1373,10 @@ fn match_deep_junk_category_reusing(
     if is_old_windows_installation(normalized) {
         return Some(JunkCategory::OldWindowsInstallation);
     }
+    // 更新暂存目录在系统盘根目录下，同样要早于系统排除规则判断（内部可能含 Windows 目录结构）。
+    if normalized.contains("\\$winreagent\\") {
+        return Some(JunkCategory::WindowsUpdate);
+    }
     if is_excluded_path(normalized) {
         return None;
     }
@@ -1458,7 +1474,7 @@ fn match_deep_junk_category_reusing(
         normalized,
         &[
             "\\appdata\\local\\downloaded installations\\",
-            "\\windows\\installer\\$patchcache$\\",
+            // 不再命中 Windows\Installer\$PatchCache$：Windows\Installer 属规则文档黑名单。
             // NVIDIA 驱动下载器留下的安装包，装完即无用。
             "\\programdata\\nvidia\\downloader\\",
         ],
@@ -1488,7 +1504,13 @@ fn contains_any(path: &str, markers: &[&str]) -> bool {
 fn is_old_windows_installation(path: &str) -> bool {
     contains_any(
         path,
-        &["\\windows.old\\", "\\$windows.~bt\\", "\\$windows.~ws\\"],
+        &[
+            "\\windows.old\\",
+            "\\$windows.~bt\\",
+            "\\$windows.~ws\\",
+            // 功能升级媒体残留，与旧版安装同属系统托管。
+            "\\$getcurrent\\",
+        ],
     )
 }
 
@@ -1716,8 +1738,12 @@ fn is_thumbnail_cache(path: &str) -> bool {
 }
 
 fn is_windows_log(path: &str) -> bool {
-    if !path.contains("\\windows\\logs\\") || path.contains("\\windows\\logs\\cbs\\") {
+    if !path.contains("\\windows\\logs\\") {
         return false;
+    }
+    if path.contains("\\windows\\logs\\cbs\\") {
+        // CBS 目录只放行历史日志包（CbsPersist_*.cab），CBS.log 等文件继续排除。
+        return is_cbs_persist_archive(path);
     }
     matches!(
         Path::new(path)
@@ -1751,6 +1777,8 @@ mod tests {
             r"C:\Windows.old\Windows\System32\d.dll",
             r"C:\$WINDOWS.~BT\e",
             r"D:\$WINDOWS.~WS\f",
+            r"C:\$GetCurrent\setup.exe",
+            r"C:\$WinREAgent\Scratch\a",
             // 临时目录 / 分发优化 / IE 缓存 / 系统缓存
             r"C:\Windows\Temp\g.tmp",
             r"C:\Users\a\AppData\Local\Temp\h.tmp",
@@ -1773,10 +1801,10 @@ mod tests {
             r"C:\Windows\LiveKernelReports\v.dmp",
             // 日志 / 安装包残留 / 网页缓存 / 字体与剪贴板缓存
             r"C:\Windows\Logs\MeasuredBoot\w.log",
+            r"C:\Windows\Logs\CBS\CbsPersist_20261201.cab",
             r"C:\Windows\Panther\x.xml",
             r"C:\ProgramData\USOShared\Logs\y",
             r"C:\Users\a\AppData\Local\Downloaded Installations\z",
-            r"C:\Windows\Installer\$PatchCache$\1",
             r"C:\Users\a\AppData\Local\Microsoft\Windows\WebCache\2",
             r"C:\Windows\ServiceProfiles\LocalService\AppData\Local\FontCache\3",
             r"C:\Users\a\AppData\Local\Microsoft\Windows\Clipboard\4",
@@ -1911,6 +1939,14 @@ mod tests {
 
         // 反例一：CBS 日志是**刻意保留**的（组件安装日志用于排查更新故障），不能被新规则卷进来。
         assert!(!is_deep_junk_path(r"C:\Windows\Logs\CBS\CBS.log"));
+        // CBS 历史日志包是唯一允许清理的 CBS 文件。
+        assert!(is_deep_junk_path(
+            r"C:\Windows\Logs\CBS\CbsPersist_20261201.cab"
+        ));
+        // 含相对路径段的输入必须拒绝，避免借 Download\..\Database 绕过白名单。
+        assert!(!is_deep_junk_path(
+            r"C:\Windows\SoftwareDistribution\Download\..\Database\DataStore.edb"
+        ));
         // 反例二：缓存目录之外的同名前缀目录不能误伤（npm 的项目目录不是缓存）。
         assert!(!is_deep_junk_path(
             r"C:\Users\Alice\AppData\Local\npm\my-project\index.js"
@@ -2231,6 +2267,10 @@ mod tests {
         const QUICK_SCAN_TARGETS: &[(&str, &str)] = &[
             ("WindowsTemp", r"C:\Users\chunyu\AppData\Local\Temp\a.tmp"),
             ("WindowsTemp", r"C:\WINDOWS\Temp\a.tmp"),
+            ("WindowsTemp", r"C:\WINDOWS\SystemTemp\a.tmp"),
+            ("WindowsUpdate", r"C:\$WinREAgent\Scratch\pending.bin"),
+            ("OldWindowsInstallation", r"C:\$GetCurrent\setup.exe"),
+            ("LogFiles", r"C:\Windows\Logs\CBS\CbsPersist_20261201.cab"),
             ("SystemCache", r"C:\WINDOWS\Prefetch\APP.PF"),
             (
                 "SystemCache",
@@ -2348,6 +2388,9 @@ mod tests {
             ("MemoryDump", r"C:\WINDOWS\MEMORY.DMP"),
             ("OldWindowsInstallation", r"C:\Windows.old\Windows\System32\old.dll"),
             ("OldWindowsInstallation", r"C:\$Windows.~BT\sources\install.wim"),
+            ("OldWindowsInstallation", r"C:\$GetCurrent\setup.exe"),
+            ("WindowsUpdate", r"C:\$WinREAgent\Scratch\pending.bin"),
+            ("LogFiles", r"C:\Windows\Logs\CBS\CbsPersist_20261201.cab"),
             (
                 "AppCache",
                 r"C:\Users\chunyu\AppData\Local\Microsoft\Windows\WebCache\V01.log",
@@ -2375,10 +2418,6 @@ mod tests {
             (
                 "WindowsErrorReports",
                 r"C:\ProgramData\Microsoft\Windows\WER\ReportQueue\a.wer",
-            ),
-            (
-                "InstallerTemp",
-                r"C:\WINDOWS\Installer\$PatchCache$\Managed\entry.bin",
             ),
             (
                 "InstallerTemp",

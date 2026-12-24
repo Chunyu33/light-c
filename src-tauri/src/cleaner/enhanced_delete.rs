@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use log::{debug, info, warn};
 use serde::{Deserialize, Serialize};
 
-use super::safety_constants::is_rebuildable_system_cache_path;
+use super::safety_constants::{is_rebuildable_system_cache_path, is_windows_update_cache_path};
 
 // ============================================================================
 // Windows API 绑定
@@ -448,6 +448,8 @@ const SAFE_OWNERSHIP_PATHS: &[&str] = &[
     "\\windows\\prefetch",
     "\\windows\\softwaredistribution\\download",
     "\\windows\\softwaredistribution\\deliveryoptimization",
+    // Windows 更新暂存残留：目录归 SYSTEM 所有，清理需要提权；但被占用时仍按更新目录规则跳过。
+    "\\$winreagent",
     "\\windows\\serviceprofiles\\networkservice\\appdata\\local\\microsoft\\windows\\deliveryoptimization",
     "\\windows\\serviceprofiles\\localservice\\appdata\\local\\fontcache",
     "\\programdata\\microsoft\\windows defender\\localcopy",
@@ -781,7 +783,10 @@ impl EnhancedDeleteEngine {
                 // 只把 Windows 共享冲突视为“占用”，避免权限错误被错误安排到重启队列。
                 let is_locked = matches!(e.raw_os_error, Some(32 | 33));
 
-                if is_locked && self.enable_reboot_delete {
+                // Windows 更新相关目录（下载缓存 / 传递优化 / 更新暂存）被 wuauserv、dosvc 占用时
+                // 只记录并跳过，不排进重启删除队列 —— 否则会把正在安装的更新负载排到重启时删掉。
+                let is_update_cache = is_windows_update_cache_path(path);
+                if is_locked && self.enable_reboot_delete && !is_update_cache {
                     // 尝试标记为重启删除
                     if self.is_safe_for_ownership(file_path) {
                         match windows_api::mark_for_delete_on_reboot(path) {
@@ -857,7 +862,10 @@ impl EnhancedDeleteEngine {
         // Defender 清理向导明确标记的缓存目录允许默认执行单文件接管，其他目录仍受全局开关控制。
         let path_string = path.to_string_lossy();
         let is_cache_path = is_rebuildable_system_cache_path(&path_string);
-        if self.is_safe_for_ownership(path) && (self.enable_take_ownership || is_cache_path) {
+        // 更新目录被占用时不做 icacls 接管所有权：锁文件说明更新服务正在使用，直接跳过更安全。
+        let allow_ownership =
+            !is_windows_update_cache_path(&path_string) && (self.enable_take_ownership || is_cache_path);
+        if self.is_safe_for_ownership(path) && allow_ownership {
             if let Err(error) = self.delete_with_ownership(path) {
                 attempt_messages.push(error);
             } else {
@@ -963,15 +971,13 @@ impl EnhancedDeleteEngine {
     /// 检查是否为系统保护文件（使用共享安全常量，与 delete_engine 保持一致）
     fn is_system_protected(&self, path: &Path) -> bool {
         use super::safety_constants::{
-            is_rebuildable_system_cache_path, PROTECTED_FILES, PROTECTED_PATH_PREFIXES,
+            is_protected_path_prefix, is_rebuildable_system_cache_path, PROTECTED_FILES,
         };
 
         let path_str = path.to_string_lossy().to_lowercase();
 
-        for prefix in PROTECTED_PATH_PREFIXES {
-            if path_str.starts_with(prefix) && !is_rebuildable_system_cache_path(&path_str) {
-                return true;
-            }
+        if is_protected_path_prefix(&path_str) && !is_rebuildable_system_cache_path(&path_str) {
+            return true;
         }
 
         if let Some(file_name) = path.file_name() {

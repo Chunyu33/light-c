@@ -115,6 +115,24 @@ pub async fn scan_category(category_name: String) -> Result<CategoryScanResult, 
     Ok(result)
 }
 
+/// Windows 更新活动状态（供前端在扫描后禁用更新缓存分类的勾选）
+#[derive(Debug, Serialize)]
+pub struct WindowsUpdateStatus {
+    pub active: bool,
+    /// 原因码，前端映射为本地化提示：trusted_installer / wuauserv_active / winreagent_recent
+    pub reason: Option<String>,
+}
+
+/// 检测 Windows 更新是否正在进行（下载/安装/暂存写入）。
+#[tauri::command]
+pub fn get_windows_update_status() -> WindowsUpdateStatus {
+    let reason = crate::scanner::detect_update_activity();
+    WindowsUpdateStatus {
+        active: reason.is_some(),
+        reason: reason.map(|value| value.to_string()),
+    }
+}
+
 /// 获取所有可用的清理分类
 #[tauri::command]
 pub fn get_categories() -> Vec<CategoryInfo> {

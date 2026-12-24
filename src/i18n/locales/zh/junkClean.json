@@ -75,14 +75,23 @@
     "refreshFailedDesc": "最新扫描结果未能同步，请稍后手动重新扫描。",
     "logFailed": "清理完成，但日志记录失败",
     "loadDeepPageFailed": "加载深度扫描结果失败",
-    "openSearchFailed": "打开搜索失败"
+    "openSearchFailed": "打开搜索失败",
+    "invalidPath": "检测到异常路径，已取消本次清理，请重新扫描。"
+  },
+  "updateLocked": {
+    "trusted_installer": "Windows 更新正在安装，已暂停清理更新缓存，请等更新结束后重新扫描。",
+    "wuauserv_active": "Windows 更新正在下载或安装，已暂停清理更新缓存，请等更新结束后重新扫描。",
+    "winreagent_recent": "检测到更新暂存正在写入，已暂停清理更新缓存，请稍后再试。",
+    "default": "Windows 更新进行中，已暂停清理更新缓存，请等更新结束后重新扫描。",
+    "toastTitle": "Windows 更新进行中",
+    "toastDesc": "更新结束前不能清理更新缓存，请稍后重新扫描再试。"
   },
   "categories": {
     "WindowsTemp": { "name": "Windows临时文件", "description": "系统和应用程序产生的临时文件，可安全删除" },
     "SystemCache": { "name": "系统缓存", "description": "Windows系统预读取和分发缓存文件" },
     "BrowserCache": { "name": "浏览器缓存", "description": "浏览器保存的网页资源缓存（不含 Cookie 和登录状态），删除后网页首次访问较慢" },
     "RecycleBin": { "name": "回收站", "description": "已删除但未彻底清除的文件" },
-    "WindowsUpdate": { "name": "Windows更新缓存", "description": "Windows更新下载的安装包缓存" },
+    "WindowsUpdate": { "name": "Windows更新缓存", "description": "Windows更新下载的安装包缓存与更新暂存残留" },
     "DeliveryOptimization": { "name": "传递优化文件", "description": "Windows传递优化下载和分发过程中产生的可重建缓存" },
     "WindowsDefenderCache": { "name": "Microsoft Defender 防病毒", "description": "Microsoft Defender生成的非关键日志和临时文件，删除后会自动重建" },
     "ThumbnailCache": { "name": "缩略图缓存", "description": "文件夹中图片和视频的缩略图缓存" },

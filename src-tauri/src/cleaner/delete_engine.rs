@@ -14,8 +14,8 @@ use crate::scanner::{DeleteResult, FileInfo};
 // ============================================================================
 
 use super::safety_constants::{
-    is_rebuildable_system_cache_path, PROTECTED_EXTENSIONS_IN_WINDOWS, PROTECTED_FILES,
-    PROTECTED_PATH_PREFIXES,
+    is_protected_path_prefix, is_rebuildable_system_cache_path, PROTECTED_EXTENSIONS_IN_WINDOWS,
+    PROTECTED_FILES,
 };
 
 /// 删除引擎
@@ -260,12 +260,10 @@ impl DeleteEngine {
     fn is_protected_path(&self, path: &Path) -> bool {
         let path_str = path.to_string_lossy().to_lowercase();
 
-        // 第1层：检查路径前缀
-        for protected in PROTECTED_PATH_PREFIXES {
-            if path_str.starts_with(protected) && !is_rebuildable_system_cache_path(&path_str) {
-                error!("安全拦截: 尝试删除受保护路径 {}", path_str);
-                return true;
-            }
+        // 第1层：检查路径前缀（盘符无关 + 路径段边界匹配）
+        if is_protected_path_prefix(&path_str) && !is_rebuildable_system_cache_path(&path_str) {
+            error!("安全拦截: 尝试删除受保护路径 {}", path_str);
+            return true;
         }
 
         // 第2层：检查文件名
@@ -280,7 +278,10 @@ impl DeleteEngine {
         }
 
         // 第3层：在Windows目录下保护特定扩展名
-        if path_str.contains("\\windows\\") {
+        // 更新缓存目录里的 exe/msu 等是更新负载本身，不套用系统扩展名保护（与扫描口径一致）。
+        if path_str.contains("\\windows\\")
+            && !super::safety_constants::is_windows_update_cache_path(&path_str)
+        {
             if let Some(ext) = path.extension() {
                 let ext_str = ext.to_string_lossy().to_lowercase();
                 if PROTECTED_EXTENSIONS_IN_WINDOWS.contains(&ext_str.as_str()) {
@@ -399,5 +400,9 @@ mod tests {
             "C:\\Windows.old\\Windows\\System32\\old.dll"
         )));
         assert!(engine.is_protected_path(Path::new("C:\\$Windows.~BT")));
+        // 更新缓存里的 exe 属于更新负载，按目录白名单放行，不被系统扩展名规则误拦。
+        assert!(!engine.is_protected_path(Path::new(
+            "C:\\Windows\\SoftwareDistribution\\Download\\Install\\AM_Delta_Patch_1.467.130.0.exe"
+        )));
     }
 }

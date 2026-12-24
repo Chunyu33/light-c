@@ -80,7 +80,7 @@ impl JunkCategory {
                 "浏览器保存的网页资源缓存（不含 Cookie 和登录状态），删除后网页首次访问较慢"
             }
             JunkCategory::RecycleBin => "已删除但未彻底清除的文件",
-            JunkCategory::WindowsUpdate => "Windows更新下载的安装包缓存",
+            JunkCategory::WindowsUpdate => "Windows更新下载的安装包缓存与更新暂存残留",
             JunkCategory::DeliveryOptimization => {
                 "Windows 传递优化下载和分发过程中产生的可重建缓存"
             }
@@ -145,6 +145,8 @@ impl JunkCategory {
                 ScanPath::env_path("TMP", None),
                 // 使用系统根目录而不是硬编码 C 盘，兼容 Windows 安装在其他盘符的情况。
                 ScanPath::env_path("SYSTEMROOT", Some("Temp")),
+                // Windows 10/11 的系统级临时目录：深度扫描早已覆盖，快速扫描补齐保持一致。
+                ScanPath::env_path("SYSTEMROOT", Some("SystemTemp")),
             ],
             JunkCategory::SystemCache => vec![
                 // Windows 预读取缓存
@@ -229,10 +231,11 @@ impl JunkCategory {
                 .into_iter()
                 .map(|letter| ScanPath::fixed_path(&format!("{}:\\$Recycle.Bin", letter)))
                 .collect(),
-            JunkCategory::WindowsUpdate => vec![ScanPath::env_path(
-                "SYSTEMROOT",
-                Some("SoftwareDistribution\\Download"),
-            )],
+            JunkCategory::WindowsUpdate => vec![
+                ScanPath::env_path("SYSTEMROOT", Some("SoftwareDistribution\\Download")),
+                // 更新暂存残留（隐藏系统目录）：归入更新缓存分类，清理前后都有更新活动检测兜底。
+                ScanPath::system_drive_path("$WinREAgent"),
+            ],
             JunkCategory::DeliveryOptimization => vec![
                 // 新旧 Windows 版本使用不同服务账户目录，两个白名单根目录都只包含可重建缓存。
                 ScanPath::env_path(
@@ -273,6 +276,8 @@ impl JunkCategory {
                 ScanPath::system_drive_path("Windows.old"),
                 ScanPath::system_drive_path("$Windows.~BT"),
                 ScanPath::system_drive_path("$Windows.~WS"),
+                // 功能升级媒体残留：和 Windows.old 同性质，只展示大小并引导系统磁盘清理。
+                ScanPath::system_drive_path("$GetCurrent"),
             ],
             JunkCategory::AppCache => vec![
                 ScanPath::env_path("LOCALAPPDATA", Some("Microsoft\\Windows\\WebCache")),
@@ -311,8 +316,9 @@ impl JunkCategory {
                 ScanPath::env_path("PROGRAMDATA", Some("Microsoft\\Windows\\WER")),
             ],
             JunkCategory::InstallerTemp => vec![
-                // Windows Installer 补丁缓存
-                ScanPath::env_path("SYSTEMROOT", Some("Installer\\$PatchCache$")),
+                // 不再清理 Windows\Installer\$PatchCache$：Windows\Installer 属于规则文档黑名单
+                // （MSI 缓存，删了已装软件无法卸载/修复），且快速扫描本来就被系统目录保护拦住，
+                // 只有深度扫描能命中，两个模式口径不一致。
                 // 下载的安装程序
                 ScanPath::env_path("LOCALAPPDATA", Some("Downloaded Installations")),
                 // C:\NVIDIA、C:\AMD、C:\Intel 是用户主动保存的驱动安装包，
@@ -354,7 +360,7 @@ impl JunkCategory {
             JunkCategory::DeliveryOptimization => vec!["*"],
             JunkCategory::WindowsDefenderCache => vec!["*"],
             JunkCategory::ThumbnailCache => vec!["thumbcache_*.db", "iconcache_*.db"],
-            JunkCategory::LogFiles => vec!["*.log", "*.etl", "*.evtx"],
+            JunkCategory::LogFiles => vec!["*.log", "*.etl", "*.evtx", "CbsPersist_*.cab"],
             JunkCategory::MemoryDump => vec!["*.dmp", "MEMORY.DMP"],
             JunkCategory::OldWindowsInstallation => vec!["*"],
             JunkCategory::AppCache => vec!["*"],
@@ -618,7 +624,7 @@ mod tests {
                 JunkCategory::FontCache,
                 "ServiceProfiles\\LocalService\\AppData\\Local\\FontCache",
             ),
-            (JunkCategory::InstallerTemp, "Installer\\$PatchCache$"),
+            (JunkCategory::WindowsTemp, "SystemTemp"),
         ];
 
         for (category, sub_path) in dynamic_paths {
@@ -628,9 +634,31 @@ mod tests {
                     && path.sub_path.as_deref() == Some(sub_path)
             }));
         }
+        // 系统盘根目录项：旧版安装残留 + 功能升级残留 + 更新暂存，都必须走盘符无关路径。
+        for (category, sub_path) in [
+            (JunkCategory::OldWindowsInstallation, "$GetCurrent"),
+            (JunkCategory::WindowsUpdate, "$WinREAgent"),
+        ] {
+            assert!(JunkCategory::get_scan_paths(&category).iter().any(|path| {
+                matches!(&path.path_type, PathType::SystemDriveBased)
+                    && path.sub_path.as_deref() == Some(sub_path)
+            }));
+        }
         assert!(JunkCategory::OldWindowsInstallation
             .get_scan_paths()
             .iter()
             .all(|path| matches!(&path.path_type, PathType::SystemDriveBased)));
+        // CBS 历史日志包是唯一允许清理的 CBS 文件类型。
+        assert!(JunkCategory::LogFiles
+            .get_file_patterns()
+            .contains(&"CbsPersist_*.cab"));
+        // Windows\Installer 属黑名单，不再扫描补丁缓存。
+        assert!(!JunkCategory::InstallerTemp
+            .get_scan_paths()
+            .iter()
+            .any(|path| path
+                .sub_path
+                .as_deref()
+                .map_or(false, |sub| sub.contains("$PatchCache$"))));
     }
 }

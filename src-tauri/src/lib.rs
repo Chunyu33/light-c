@@ -109,6 +109,7 @@ pub fn run() {
             delete_ai_tool_caches,
             list_ai_cache_files,
             get_categories,
+            get_windows_update_status,
             // 删除相关
             delete_files,
             // 工具函数

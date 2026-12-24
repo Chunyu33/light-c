@@ -167,6 +167,18 @@ export async function scanJunkFiles(request?: ScanRequest): Promise<ScanResult> 
   return invoke<ScanResult>('scan_junk_files', { request });
 }
 
+/** Windows 更新活动状态：active 为真时前端应禁用更新缓存分类的勾选。 */
+export interface WindowsUpdateStatus {
+  active: boolean;
+  /** 原因码：trusted_installer / wuauserv_active / winreagent_recent */
+  reason: string | null;
+}
+
+/** 查询 Windows 更新是否正在进行（下载/安装/暂存写入）。 */
+export async function getWindowsUpdateStatus(): Promise<WindowsUpdateStatus> {
+  return invoke<WindowsUpdateStatus>('get_windows_update_status');
+}
+
 /** 扫描所有固定分区的深度垃圾，NTFS 分区优先使用 MFT。 */
 /**
  * 深度扫描垃圾文件。

@@ -28,11 +28,13 @@ import {
   deleteDeepJunkFiles,
   enhancedDeleteFiles,
   getDeepJunkCategoryPage,
+  getWindowsUpdateStatus,
   recordCleanupAction,
   scanDeepJunkFiles,
   scanJunkFiles,
   type CleanupLogEntryInput,
   type EnhancedDeleteResult,
+  type WindowsUpdateStatus,
 } from '../../api/commands';
 import { formatSize } from '../../utils/format';
 import { openSearchUrl } from '../../utils/searchEngine';
@@ -47,6 +49,11 @@ import { useAiModuleBridge } from '../ai/useAiModuleBridge';
 import type { ModuleRenderProps } from './moduleProps';
 
 const DEEP_SCAN_STORAGE_KEY = 'lightc.junkClean.deepScan';
+
+/** 受 Windows 更新活动影响的分类：更新下载/安装期间禁止勾选与清理。 */
+const UPDATE_LOCKED_CATEGORIES = new Set(['WindowsUpdate', 'DeliveryOptimization']);
+/** 后端可能返回的更新原因码；未知原因回退到通用文案，避免界面显示原始 key。 */
+const UPDATE_LOCK_REASONS = new Set(['trusted_installer', 'wuauserv_active', 'winreagent_recent']);
 
 function loadDeepScanPreference(): boolean {
   try {
@@ -187,6 +194,8 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
   const [deepScanEnabled, setDeepScanEnabled] = useState(loadDeepScanPreference);
   const [deepScanResult, setDeepScanResult] = useState<DeepJunkScanResult | null>(null);
   const [scanMode, setScanMode] = useState<'quick' | 'deep' | null>(null);
+  // Windows 更新活动状态：active 时更新缓存分类不默认勾选、不允许勾选与清理。
+  const [updateStatus, setUpdateStatus] = useState<WindowsUpdateStatus | null>(null);
 
   // 接入 AI 助手：模块侧只写这一处。
   // 分工：模块说清"数据长什么样、哪些能被操作"，管道（id 格式、注入时机、
@@ -215,7 +224,11 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
           `${category.file_count} 个文件`,
           `已勾选 ${category.files.filter((file) => selectedPaths.has(file.path)).length} 个`,
           category.description,
-        ].join(' · '),
+          // 更新进行中时提前告诉 AI 这类暂时不能选，避免它勾选后被静默跳过。
+          updateStatus?.active && UPDATE_LOCKED_CATEGORIES.has(category.category)
+            ? 'Windows 更新进行中，暂不可清理'
+            : '',
+        ].filter(Boolean).join(' · '),
         // 回收站清空后无法恢复，卡片上要单独标出来。
         // 注意不能用 system_managed：那个字段是给 Windows.old 这类系统托管目录用的。
         irreversible: category.category === 'RecycleBin',
@@ -232,6 +245,8 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
         if (!category) continue;
         // 系统托管项（旧版 Windows 安装）应用内删不掉，不参与勾选
         if (category.system_managed) continue;
+        // 更新进行中时更新缓存分类禁止勾选（后端删除入口也会再拦一道）
+        if (updateStatus?.active && UPDATE_LOCKED_CATEGORIES.has(category.category)) continue;
         toggleCategorySelection(category.display_name, category.files, true);
       }
     },
@@ -421,10 +436,23 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
         : await scanJunkFiles();
       setScanResult(result);
       if (currentScanMode === 'deep') setDeepScanResult(result as DeepJunkScanResult);
-      
+
+      // 更新进行中时更新缓存分类不参与默认勾选：它们 risk_level=2 会被默认预选，
+      // 直接点清理可能删掉正在下载/安装的更新负载。状态查询失败不阻塞结果展示，
+      // 后端删除入口还会再拦一道。
+      let status: WindowsUpdateStatus | null = null;
+      try {
+        status = await getWindowsUpdateStatus();
+      } catch (statusError) {
+        console.warn('获取 Windows 更新状态失败:', statusError);
+      }
+      setUpdateStatus(status);
+      const updateLocked = status?.active === true;
+
       // 默认选中风险等级 <= 2 的文件
       const defaultSelected = new Set<string>();
       result.categories.forEach((category) => {
+        if (updateLocked && UPDATE_LOCKED_CATEGORIES.has(category.category)) return;
         if (category.risk_level <= 2) {
           category.files.forEach((file) => {
             defaultSelected.add(file.path);
@@ -603,14 +631,44 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
 
     } catch (err) {
       console.error('删除失败:', err);
-      showToast({ type: 'error', title: t('toast.cleanFailed'), description: String(err) });
+      const errorText = String(err);
+      if (errorText.includes('WINDOWS_UPDATE_IN_PROGRESS')) {
+        // 后端兜底拦截：扫描之后更新才开始下载/安装。同步锁定状态并清掉更新缓存分类的勾选，
+        // 避免用户再次点击清理重复被拦（更新结束后重新扫描即可恢复）。
+        setUpdateStatus({ active: true, reason: null });
+        const lockedCategories = (deepScanResult ?? scanResult)?.categories.filter(
+          (category) => UPDATE_LOCKED_CATEGORIES.has(category.category),
+        ) ?? [];
+        if (lockedCategories.length > 0) {
+          const lockedPaths = new Set(
+            lockedCategories.flatMap((category) => category.files.map((file) => file.path)),
+          );
+          setSelectedPaths((previous) => new Set([...previous].filter((path) => !lockedPaths.has(path))));
+          const lockedNames = new Set(lockedCategories.map((category) => category.display_name));
+          setSelectedCategoryNames((previous) => new Set([...previous].filter((name) => !lockedNames.has(name))));
+        }
+        showToast({
+          type: 'warning',
+          title: t('updateLocked.toastTitle'),
+          description: t('updateLocked.toastDesc'),
+        });
+      } else if (errorText.includes('DELETE_PATH_INVALID')) {
+        // 含相对路径段的路径被后端拒绝，属于异常输入，提示重新扫描。
+        showToast({
+          type: 'error',
+          title: t('toast.cleanFailed'),
+          description: t('toast.invalidPath'),
+        });
+      } else {
+        showToast({ type: 'error', title: t('toast.cleanFailed'), description: errorText });
+      }
     } finally {
       setIsDeleting(false);
       setDeleteProgress(null);
       // 与上面的置位配对，退出时务必恢复，否则之后再也扫不了。
       scanningRef.current = false;
     }
-  }, [deepScanResult, excludedDeepPaths, fullySelectedDeepCategoryNames, scanMode, selectedFileCount, selectedPaths, selectedCategoryNames, showToast, t, triggerHealthRefresh, updateModuleState]);
+  }, [deepScanResult, scanResult, excludedDeepPaths, fullySelectedDeepCategoryNames, scanMode, selectedFileCount, selectedPaths, selectedCategoryNames, showToast, t, triggerHealthRefresh, updateModuleState]);
 
   // 垃圾文件默认使用完整路径搜索，回收站条目则搜索原始路径，避免把内部 $R 文件名交给搜索引擎。
   const handleSearchFile = useCallback(async (file: FileInfo) => {
@@ -669,13 +727,19 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
         // 系统托管的分类（旧版 Windows 安装）不参与全选：应用内删不掉，
         // 删了还会丢掉回退旧版本的能力，只能走系统磁盘清理。
         if (category.system_managed) return;
+        // 更新进行中的更新缓存分类同样不参与全选（后端删除入口会再拦一道）。
+        if (updateStatus?.active && UPDATE_LOCKED_CATEGORIES.has(category.category)) return;
         category.files.forEach((file) => {
           allPaths.add(file.path);
         });
       });
       setSelectedCategoryNames(new Set(
         scanResult.categories
-          .filter((category) => category.has_more && !category.system_managed)
+          .filter((category) => (
+            category.has_more
+            && !category.system_managed
+            && !(updateStatus?.active && UPDATE_LOCKED_CATEGORIES.has(category.category))
+          ))
           .map((category) => category.display_name),
       ));
       setSelectedPaths(allPaths);
@@ -683,7 +747,7 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
       setSelectedCategoryNames(new Set());
       setSelectedPaths(new Set());
     }
-  }, [scanResult]);
+  }, [scanResult, updateStatus]);
 
   const handleDeepScanToggle = useCallback((enabled: boolean) => {
     if (scanningRef.current) return;
@@ -695,6 +759,7 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
     setSelectedCategoryNames(new Set());
     setDeleteResult(null);
     setScanMode(null);
+    setUpdateStatus(null);
     updateModuleState('junk', { status: 'idle', error: null, fileCount: 0, totalSize: 0 });
   }, [updateModuleState]);
 
@@ -984,6 +1049,16 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
                     hasMore={scanMode === 'deep' && category.has_more === true}
                     onLoadMore={() => handleLoadMoreDeepCategory(category.display_name)}
                     isLoadingMore={loadingDeepCategory === category.display_name}
+                    // 更新进行中时禁用更新缓存分类的勾选，并说明原因（按原因码映射文案）
+                    lockedHint={
+                      updateStatus?.active && UPDATE_LOCKED_CATEGORIES.has(category.category)
+                        ? t(`updateLocked.${
+                          updateStatus.reason && UPDATE_LOCK_REASONS.has(updateStatus.reason)
+                            ? updateStatus.reason
+                            : 'default'
+                        }`)
+                        : undefined
+                    }
                   />
                 ))}
 

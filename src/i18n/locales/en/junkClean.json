@@ -75,14 +75,23 @@
     "refreshFailedDesc": "Latest scan results could not be synced. Please re-scan manually later.",
     "logFailed": "Cleanup done, but log recording failed",
     "loadDeepPageFailed": "Failed to load deep scan results",
-    "openSearchFailed": "Failed to open search"
+    "openSearchFailed": "Failed to open search",
+    "invalidPath": "An invalid path was detected. Cleanup was cancelled. Please re-scan."
+  },
+  "updateLocked": {
+    "trusted_installer": "Windows Update is installing. Cleaning update caches is paused until the update finishes.",
+    "wuauserv_active": "Windows Update is downloading or installing. Cleaning update caches is paused until it finishes.",
+    "winreagent_recent": "Update staging files are being written. Cleaning update caches is paused for now.",
+    "default": "Windows Update is in progress. Cleaning update caches is paused until it finishes.",
+    "toastTitle": "Windows Update in progress",
+    "toastDesc": "Update caches cannot be cleaned until the update finishes. Please re-scan and try again later."
   },
   "categories": {
     "WindowsTemp": { "name": "Windows temporary files", "description": "Temporary files created by Windows and applications; safe to remove" },
     "SystemCache": { "name": "System cache", "description": "Windows prefetch and distribution cache files" },
     "BrowserCache": { "name": "Browser cache", "description": "Web resource cache without cookies or sign-in data; the first visit may be slower after cleanup" },
     "RecycleBin": { "name": "Recycle Bin", "description": "Deleted files that have not been permanently removed" },
-    "WindowsUpdate": { "name": "Windows Update cache", "description": "Installer packages cached by Windows Update" },
+    "WindowsUpdate": { "name": "Windows Update cache", "description": "Installer packages cached by Windows Update and update staging leftovers" },
     "DeliveryOptimization": { "name": "Delivery Optimization files", "description": "Rebuildable cache created while Windows downloads and distributes updates" },
     "WindowsDefenderCache": { "name": "Microsoft Defender antivirus", "description": "Non-critical logs and temporary files created by Microsoft Defender; rebuilt automatically" },
     "ThumbnailCache": { "name": "Thumbnail cache", "description": "Thumbnail cache for images and videos in folders" },

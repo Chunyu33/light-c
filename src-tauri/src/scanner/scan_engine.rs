@@ -13,7 +13,9 @@ use std::time::Instant;
 use walkdir::WalkDir;
 
 use super::{CategoryScanResult, FileInfo, JunkCategory, ScanResult};
-use crate::cleaner::safety_constants::is_rebuildable_system_cache_path;
+use crate::cleaner::safety_constants::{
+    is_cbs_persist_archive, is_rebuildable_system_cache_path,
+};
 
 /// 扫描引擎
 pub struct ScanEngine {
@@ -313,6 +315,13 @@ impl ScanEngine {
     fn is_system_protected(&self, path: &Path) -> bool {
         let path_str = path.to_string_lossy().to_lowercase();
 
+        // Windows 更新缓存目录（Download / 传递优化 / 更新暂存）里的 .exe、.msu 等本身就是
+        // 更新负载，不属于系统文件；提前放行，避免被下面的系统扩展名规则误拦，
+        // 导致快速扫描比深度扫描少文件（例如 Download\Install\AM_Delta_Patch_*.exe）。
+        if crate::cleaner::safety_constants::is_windows_update_cache_path(&path_str) {
+            return false;
+        }
+
         // 保护关键系统目录
         let protected_paths = [
             "system32",
@@ -331,6 +340,12 @@ impl ScanEngine {
         for protected in &protected_paths {
             // Defender 和 System32 下只有清理向导明确标记的缓存子目录可扫描，父目录仍保持保护。
             if path_str.contains(protected) && !is_rebuildable_system_cache_path(&path_str) {
+                // CBS 目录本身要放行以便遍历到历史日志包（CbsPersist_*.cab），
+                // 目录内其他文件仍由下面的文件级判断拦住，CBS.log 不会被扫到。
+                let is_cbs_dir = path_str.ends_with("\\windows\\logs\\cbs");
+                if is_cbs_persist_archive(&path_str) || is_cbs_dir {
+                    continue;
+                }
                 return true;
             }
         }
@@ -435,6 +450,19 @@ mod tests {
         assert!(engine.is_system_protected(Path::new(r"C:\Windows\System32\kernel32.dll")));
         assert!(engine.is_system_protected(Path::new(
             r"C:\ProgramData\Microsoft\Windows Defender\Quarantine\entry.bin"
+        )));
+        // CBS 目录本身与历史日志包需要放行，正在写入的 CBS.log 继续被保护。
+        assert!(!engine.is_system_protected(Path::new(r"C:\Windows\Logs\CBS")));
+        assert!(!engine.is_system_protected(Path::new(
+            r"C:\Windows\Logs\CBS\CbsPersist_20261201.cab"
+        )));
+        assert!(engine.is_system_protected(Path::new(r"C:\Windows\Logs\CBS\CBS.log")));
+        // 更新缓存目录里的 exe/msu 是更新负载本身，快速扫描也要能扫到（与深度扫描一致）。
+        assert!(!engine.is_system_protected(Path::new(
+            r"C:\Windows\SoftwareDistribution\Download\Install\AM_Delta_Patch_1.467.130.0.exe"
+        )));
+        assert!(!engine.is_system_protected(Path::new(
+            r"C:\Windows\SoftwareDistribution\Download\update.msu"
         )));
     }
 

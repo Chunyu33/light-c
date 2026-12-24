@@ -75,7 +75,16 @@
     "refreshFailedDesc": "最新掃描結果未能同步，請稍後手動重新掃描。",
     "logFailed": "清理完成，但日誌記錄失敗",
     "loadDeepPageFailed": "載入深度掃描結果失敗",
-    "openSearchFailed": "開啟搜尋失敗"
+    "openSearchFailed": "開啟搜尋失敗",
+    "invalidPath": "偵測到異常路徑，已取消本次清理，請重新掃描。"
+  },
+  "updateLocked": {
+    "trusted_installer": "Windows 更新正在安裝，已暫停清理更新快取，請等更新結束後重新掃描。",
+    "wuauserv_active": "Windows 更新正在下載或安裝，已暫停清理更新快取，請等更新結束後重新掃描。",
+    "winreagent_recent": "偵測到更新暫存正在寫入，已暫停清理更新快取，請稍後再試。",
+    "default": "Windows 更新進行中，已暫停清理更新快取，請等更新結束後重新掃描。",
+    "toastTitle": "Windows 更新進行中",
+    "toastDesc": "更新結束前不能清理更新快取，請稍後重新掃描再試。"
   },
   "categories": {
     "WindowsTemp": {
@@ -96,7 +105,7 @@
     },
     "WindowsUpdate": {
       "name": "Windows更新快取",
-      "description": "Windows更新下載的安裝包快取"
+      "description": "Windows更新下載的安裝包快取與更新暫存殘留"
     },
     "DeliveryOptimization": {
       "name": "傳遞最佳化檔案",

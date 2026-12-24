@@ -35,6 +35,28 @@ fn emit_delete_preparing(app: &AppHandle, total_count: usize) {
     );
 }
 
+/// 删除路径的通用前置校验：
+/// 1. 拒绝含 `..` / `.` 路径段的输入（白名单是子串匹配，避免被相对路径绕过）；
+/// 2. 目标包含 Windows 更新相关目录且检测到更新正在进行时，拒绝清理，
+///    避免在下载/安装过程中删掉更新负载（原因码由前端映射为本地化提示）。
+fn validate_delete_paths(paths: &[String]) -> Result<(), String> {
+    use crate::cleaner::safety_constants::{
+        contains_relative_path_segment, is_windows_update_cache_path,
+    };
+
+    if let Some(invalid) = paths
+        .iter()
+        .find(|path| contains_relative_path_segment(path))
+    {
+        return Err(format!("DELETE_PATH_INVALID: {}", invalid));
+    }
+    let touches_update_cache = paths.iter().any(|path| is_windows_update_cache_path(path));
+    if touches_update_cache && crate::scanner::detect_update_activity().is_some() {
+        return Err("WINDOWS_UPDATE_IN_PROGRESS".to_string());
+    }
+    Ok(())
+}
+
 /// 删除请求参数
 #[derive(Debug, Deserialize)]
 pub struct DeleteRequest {
@@ -44,6 +66,7 @@ pub struct DeleteRequest {
 /// 删除指定文件
 #[tauri::command]
 pub async fn delete_files(request: DeleteRequest) -> Result<DeleteResult, String> {
+    validate_delete_paths(&request.paths)?;
     info!("开始删除 {} 个文件", request.paths.len());
 
     let result = tokio::task::spawn_blocking(move || {
@@ -67,6 +90,7 @@ pub async fn enhanced_delete_files(
     app: AppHandle,
     paths: Vec<String>,
 ) -> Result<EnhancedDeleteResult, String> {
+    validate_delete_paths(&paths)?;
     info!("增强删除: 开始删除 {} 个文件", paths.len());
     emit_delete_preparing(&app, paths.len());
 
@@ -125,6 +149,8 @@ pub async fn delete_deep_junk_files(
     if paths.is_empty() {
         return Ok(EnhancedDeleteResult::new());
     }
+
+    validate_delete_paths(&paths)?;
 
     if let Some(invalid_path) = paths
         .iter()

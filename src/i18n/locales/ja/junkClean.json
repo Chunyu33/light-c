@@ -75,14 +75,23 @@
     "refreshFailedDesc": "最新のスキャン結果を同期できませんでした。後で手動で再スキャンしてください。",
     "logFailed": "クリーン完了、ただしログの記録に失敗",
     "loadDeepPageFailed": "ディープスキャン結果の読み込みに失敗しました",
-    "openSearchFailed": "検索を開けませんでした"
+    "openSearchFailed": "検索を開けませんでした",
+    "invalidPath": "不正なパスが検出されたため、クリーンをキャンセルしました。再スキャンしてください。"
+  },
+  "updateLocked": {
+    "trusted_installer": "Windows Update をインストール中です。完了するまで更新キャッシュのクリーンを一時停止します。",
+    "wuauserv_active": "Windows Update をダウンロードまたはインストール中です。完了するまで更新キャッシュのクリーンを一時停止します。",
+    "winreagent_recent": "更新のステージングファイルが書き込まれています。しばらく更新キャッシュのクリーンを一時停止します。",
+    "default": "Windows Update の処理中です。完了するまで更新キャッシュのクリーンを一時停止します。",
+    "toastTitle": "Windows Update 実行中",
+    "toastDesc": "更新が完了するまで更新キャッシュはクリーンできません。後で再スキャンして再試行してください。"
   },
   "categories": {
     "WindowsTemp": { "name": "Windows 一時ファイル", "description": "Windows やアプリが作成した一時ファイル。安全に削除できます" },
     "SystemCache": { "name": "システムキャッシュ", "description": "Windows のプリフェッチと配布キャッシュファイル" },
     "BrowserCache": { "name": "ブラウザーキャッシュ", "description": "Cookie やログイン情報を含まない Web リソースキャッシュ。削除後の初回表示は遅くなる場合があります" },
     "RecycleBin": { "name": "ごみ箱", "description": "完全には削除されていない削除済みファイル" },
-    "WindowsUpdate": { "name": "Windows Update キャッシュ", "description": "Windows Update が保存したインストールパッケージのキャッシュ" },
+    "WindowsUpdate": { "name": "Windows Update キャッシュ", "description": "Windows Update が保存したインストールパッケージのキャッシュと更新のステージング残留物" },
     "DeliveryOptimization": { "name": "配信の最適化ファイル", "description": "Windows のダウンロードと配信中に作成される再生成可能なキャッシュ" },
     "WindowsDefenderCache": { "name": "Microsoft Defender ウイルス対策", "description": "Microsoft Defender が作成した重要でないログと一時ファイル。自動的に再生成されます" },
     "ThumbnailCache": { "name": "サムネイルキャッシュ", "description": "フォルダー内の画像と動画のサムネイルキャッシュ" },

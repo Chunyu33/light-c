@@ -57,6 +57,8 @@ interface CategoryCardProps {
   hasMore?: boolean;
   onLoadMore?: () => void;
   isLoadingMore?: boolean;
+  /** 非空时禁用该分类的勾选，并在展开区顶部展示原因（如：Windows 更新进行中） */
+  lockedHint?: string;
 }
 
 /**
@@ -71,6 +73,7 @@ export function CategoryCard({
   hasMore = false,
   onLoadMore,
   isLoadingMore = false,
+  lockedHint,
 }: CategoryCardProps) {
   const { t: commonT } = useTranslation('common');
   const { t } = useTranslation('junkClean');
@@ -109,11 +112,14 @@ export function CategoryCard({
   // 删了用户就失去回退旧版本的能力。这里统一拦掉勾选，只保留
   // 「看占用大小 + 引导到系统磁盘清理」两条路径。
   const isSystemManaged = category.system_managed === true;
+  // 更新进行中的分类（更新缓存/传递优化）：同样拦掉勾选，只展示原因与已有结果。
+  const isLocked = Boolean(lockedHint);
+  const selectable = !isSystemManaged && !isLocked;
 
   const handleCategoryToggle = useCallback(() => {
-    if (isSystemManaged) return;
+    if (!selectable) return;
     onToggleCategory(category.display_name, category.files, !isAllSelected);
-  }, [category.display_name, category.files, isAllSelected, onToggleCategory, isSystemManaged]);
+  }, [category.display_name, category.files, isAllSelected, onToggleCategory, selectable]);
 
   const handleExpand = useCallback(() => {
     setExpanded(prev => !prev);
@@ -141,7 +147,7 @@ export function CategoryCard({
           <Checkbox
             checked={isAllSelected}
             indeterminate={isPartialSelected}
-            disabled={isSystemManaged}
+            disabled={!selectable}
             onClick={(e) => e.stopPropagation()}
             onChange={handleCategoryToggle}
           />
@@ -208,6 +214,12 @@ export function CategoryCard({
                   {commonT('openDiskCleanup')}
                 </button>
               </div>
+            ) : isLocked ? (
+              // 更新进行中：禁用勾选并说明原因，等更新结束后重新扫描再清理。
+              <div className="px-5 py-2.5 bg-[var(--color-warning)]/10 border-b border-[var(--color-warning)]/20 flex items-center gap-2 text-[0.93rem] text-[var(--color-warning)]">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{lockedHint}</span>
+              </div>
             ) : category.risk_level >= 3 && (
               <div className="px-5 py-2.5 bg-[var(--color-warning)]/10 border-b border-[var(--color-warning)]/20 flex items-center gap-2 text-[0.93rem] text-[var(--color-warning)]">
                 <AlertTriangle className="w-4 h-4" />
@@ -226,7 +238,7 @@ export function CategoryCard({
                         key={file.path}
                         file={file}
                         selected={isSelected}
-                        selectable={!isSystemManaged}
+                        selectable={selectable}
                         onToggle={() => onToggleFile(file.path)}
                         onSearch={() => onSearchFile(file)}
                       style={{

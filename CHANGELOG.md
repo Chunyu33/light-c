@@ -4,6 +4,13 @@ English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 
 Older release notes live on the [GitHub Releases page](https://github.com/evanlau/LightC/releases).
 
+## Unreleased
+
+- While Windows Update is downloading or installing, junk cleanup pauses the update cache selection and explains why, so files in use are not deleted.
+- Update cache cleanup now covers update staging leftovers; upgrade leftovers are shown with a shortcut to Windows Disk Cleanup instead.
+- Locked update files are skipped during cleanup instead of being scheduled for deletion on reboot.
+- Log cleanup now includes archived component installation log packages while keeping the active component log.
+
 ## v2.20.1
 
 - The AI assistant button can be dragged anywhere and remembers its position, with a hint on hover; chat messages can be selected and copied, and attached images support zoom and pan.
