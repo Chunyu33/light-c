@@ -186,15 +186,23 @@ pub fn get_wallpaper_path() -> String {
         .unwrap_or_default()
 }
 
-/// 打开系统文件夹选择对话框
+/// 打开系统文件夹选择对话框（title 为空时沿用数据存储目录的默认标题）
 #[tauri::command]
-pub async fn pick_folder_dialog(app: tauri::AppHandle) -> Result<Option<String>, String> {
+pub async fn pick_folder_dialog(
+    app: tauri::AppHandle,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
+
+    let dialog_title = title
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "选择数据存储目录".to_string());
 
     let result = app
         .dialog()
         .file()
-        .set_title("选择数据存储目录")
+        .set_title(dialog_title)
         .blocking_pick_folder();
 
     Ok(result.map(|p| p.to_string()))

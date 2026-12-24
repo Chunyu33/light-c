@@ -18,7 +18,7 @@
   "contextMenu": "コンテキストメニュー整理",
   "contextMenuDesc": "レジストリ内の無効なコンテキストメニュー項目をスキャンして整理",
   "hotspot": "ディレクトリ分析",
-  "hotspotDesc": "ディレクトリの使用量を分析し、容量を消費する場所を特定",
+  "hotspotDesc": "ディレクトリの使用量を分析",
   "diskGrowth": "ディスク変化分析",
   "diskGrowthDesc": "ディスクスナップショットを比較し、容量変化の原因を特定",
   "shellIcons": "シェルアイコン管理",

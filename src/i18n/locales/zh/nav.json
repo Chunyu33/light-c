@@ -18,7 +18,7 @@
   "contextMenu": "右键菜单清理",
   "contextMenuDesc": "扫描并清理注册表中失效的右键菜单项",
   "hotspot": "大目录分析",
-  "hotspotDesc": "分析目录空间占用，定位占用空间的元凶",
+  "hotspotDesc": "分析目录空间占用",
   "diskGrowth": "磁盘变化分析",
   "diskGrowthDesc": "对比磁盘快照，定位空间变化来源",
   "shellIcons": "外壳图标管理",

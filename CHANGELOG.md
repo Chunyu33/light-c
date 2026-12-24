@@ -10,6 +10,7 @@ Older release notes live on the [GitHub Releases page](https://github.com/evanla
 - Update cache cleanup now covers update staging leftovers; upgrade leftovers are shown with a shortcut to Windows Disk Cleanup instead.
 - Locked update files are skipped during cleanup instead of being scheduled for deletion on reboot.
 - Log cleanup now includes archived component installation log packages while keeping the active component log.
+- Directory Analyzer can now analyze any folder you choose and shows the scanned folder in the results; the deep scan toggle uses the same switch style as junk cleanup, and custom-folder results are view-only.
 
 ## v2.20.1
 

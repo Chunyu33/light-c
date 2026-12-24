@@ -10,11 +10,12 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../../i18n';
 import { createPortal } from 'react-dom';
-import { Flame, FolderOpen, Clock, HardDrive, ChevronDown, ChevronRight, Search, ShieldAlert, Shield, Eye, Info, Trash2 } from 'lucide-react';
+import { Flame, FolderOpen, Clock, HardDrive, ChevronDown, ChevronRight, Search, ShieldAlert, Shield, Eye, Info, Trash2, X } from 'lucide-react';
 import { ScanTimingPopover, type TimingGroup } from '../ScanTimingPopover';
 import { AdminRequiredHint } from '../AdminRequiredHint';
 import { ModuleScanProgress } from '../ModuleScanProgress';
 import { StopScanButton } from '../ui/StopScanButton';
+import { Switch } from '../ui/Switch';
 import { listen } from '@tauri-apps/api/event';
 import { AccordionContent, ModuleCard } from '../ModuleCard';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -28,7 +29,7 @@ import {
 } from '../ui/DriveSelect';
 import { useToast } from '../Toast';
 import { useModuleDashboard, useSettings } from '../../contexts';
-import { scanHotspot, cancelHotspotScan, openInFolder, cleanupDirectoryContents, type HotspotScanResult, type HotspotEntry, type HotspotScanProgress } from '../../api/commands';
+import { scanHotspot, cancelHotspotScan, openInFolder, cleanupDirectoryContents, pickFolderDialog, type HotspotScanResult, type HotspotEntry, type HotspotScanProgress } from '../../api/commands';
 import { formatSize } from '../../utils/format';
 import { openSearchUrl } from '../../utils/searchEngine';
 import { DrillDownModal } from './DrillDownModal';
@@ -84,6 +85,18 @@ function middleEllipsis(path: string, maxLength: number = 45): string {
 function formatDuration(ms?: number): string {
   if (!ms || ms <= 0) return '0.0s';
   return `${(ms / 1000).toFixed(1)}s`;
+}
+
+/** 取路径最后一段作为目录显示名（用于路径胶囊与描述后缀）。 */
+function folderDisplayName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, '');
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || path;
+}
+
+/** 取 Windows 绝对路径的盘符（如 D:\Games → D:）；无法识别时返回空串。 */
+function driveLetterFromPath(path: string): string {
+  return /^[a-zA-Z]:/.test(path) ? `${path[0].toUpperCase()}:` : '';
 }
 
 function getProgressStageLabel(stage?: string): string {
@@ -555,8 +568,13 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
     summary: () => {
       if (!scanResult) return null;
       return [
+        scanResult.scan_root ? `扫描目录：${scanResult.scan_root}。` : '',
         `已递归扫描 ${scanResult.total_folders_scanned} 个目录，累计 ${formatSize(scanResult.scanned_total_size)}。`,
-        scanResult.is_full_scan ? '这是全盘扫描结果。' : '当前是限量扫描，只覆盖了部分目录。',
+        scanResult.is_full_scan
+          ? customDir && scanResult.scan_root === customDir
+            ? '这是自选目录的完整分析结果（只读）。'
+            : '这是深度扫描结果。'
+          : '当前是限量扫描，只覆盖了部分目录。',
       ].join('');
     },
   });
@@ -566,6 +584,8 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
   // 深度扫描开关状态
   const [fullScanEnabled, setFullScanEnabled] = useState(false);
   const [selectedDriveLetter, setSelectedDriveLetter] = useState('C:');
+  // 用户自选的分析目录；为 null 时按盘符（深度）/ AppData（快速）模式扫描
+  const [customDir, setCustomDir] = useState<string | null>(null);
   // 清理确认对话框状态
   const [cleanupTarget, setCleanupTarget] = useState<HotspotEntry | null>(null);
   const [isCleaning, setIsCleaning] = useState(false);
@@ -580,6 +600,9 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
   // 是否展开
   const selectedDrive = drives.find((drive) => drive.drive_letter === selectedDriveLetter) ?? null;
   const selectedDriveLabel = driveDisplayName(selectedDriveLetter);
+  // 自定义目录时按目录所在盘判断引擎/文件系统提示；否则跟随所选盘符
+  const targetDriveLetter = customDir ? driveLetterFromPath(customDir) : selectedDriveLetter;
+  const targetDrive = drives.find((drive) => drive.drive_letter === targetDriveLetter) ?? null;
 
   useEffect(() => {
     if (drives.length > 0) {
@@ -641,7 +664,8 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
   // 执行扫描
   const handleScan = useCallback(async () => {
     if (scanningRef.current) return;
-    if (fullScanEnabled && selectedDrive && !selectedDrive.is_ntfs) {
+    // 盘符深度模式且选了非 NTFS 分区才阻断；自定义目录由后端按目录所在盘决定 MFT/walkdir（可降级）。
+    if (!customDir && fullScanEnabled && selectedDrive && !selectedDrive.is_ntfs) {
       const message = moduleT('hotspotExtra.ntfsError', { drive: selectedDriveLabel, fileSystem: selectedDrive.file_system || moduleT('hotspotExtra.unknownFileSystem') });
       setError(message);
       updateModuleState('hotspot', { status: 'error', error: message });
@@ -659,15 +683,16 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
     setProgressLogs([]);
 
     try {
-      // 根据深度扫描开关决定扫描模式（全盘扫描条目更多）
-      const topN = fullScanEnabled ? 80 : 50;
+      // 自定义目录固定完整分析（80 条）；盘符/AppData 模式由深度开关决定
+      const topN = fullScanEnabled || customDir ? 80 : 50;
       const result = await scanHotspot(
         topN,
-        fullScanEnabled,
+        customDir ? true : fullScanEnabled,
         settings.hotspotDepth,
         settings.hotspotSizeThreshold,
         settings.hotspotIgnoreSystemDirs,
         selectedDriveLetter,
+        customDir,
       );
       if (cancelRequestedRef.current || scanRunId !== scanRunIdRef.current) {
         // 用户主动停止时不接收后端可能返回的半截结果，避免列表只剩一级目录造成误判。
@@ -694,7 +719,7 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
         scanningRef.current = false;
       }
     }
-  }, [updateModuleState, fullScanEnabled, settings, selectedDriveLetter, selectedDrive, selectedDriveLabel, moduleT]);
+  }, [updateModuleState, fullScanEnabled, settings, selectedDriveLetter, selectedDrive, selectedDriveLabel, customDir, moduleT]);
 
   const resetHotspotResult = useCallback(() => {
     setScanResult(null);
@@ -708,6 +733,41 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
   const handleDriveChange = useCallback((driveLetter: string) => {
     if (scanningRef.current) return;
     setSelectedDriveLetter(normalizeDriveLetter(driveLetter));
+    resetHotspotResult();
+  }, [resetHotspotResult]);
+
+  // 深度开关切换会改变扫描口径：清空上一次结果，和垃圾清理的深度开关行为一致。
+  const handleDeepScanToggle = useCallback((enabled: boolean) => {
+    if (scanningRef.current) return;
+    setFullScanEnabled(enabled);
+    resetHotspotResult();
+  }, [resetHotspotResult]);
+
+  // 选择自定义分析目录：盘根（如 C:\）自动归一成盘符模式，与后端口径一致。
+  const handlePickFolder = useCallback(async () => {
+    if (scanningRef.current) return;
+    try {
+      const picked = await pickFolderDialog(moduleT('hotspot.pickFolderTitle'));
+      if (!picked) return;
+      const driveRoot = /^[a-zA-Z]:[\\/]*$/.test(picked);
+      if (driveRoot) {
+        setCustomDir(null);
+        setSelectedDriveLetter(normalizeDriveLetter(`${picked[0].toUpperCase()}:`));
+        // 选到盘根就是整盘分析：自动打开深度模式，否则快速模式下盘符下拉不显示会像没反应
+        setFullScanEnabled(true);
+      } else {
+        setCustomDir(picked);
+      }
+      resetHotspotResult();
+    } catch (err) {
+      console.error('选择分析目录失败:', err);
+      showToast({ type: 'error', title: moduleT('hotspot.pickFolderFailed'), description: String(err) });
+    }
+  }, [moduleT, resetHotspotResult, showToast]);
+
+  const handleClearCustomDir = useCallback(() => {
+    if (scanningRef.current) return;
+    setCustomDir(null);
     resetHotspotResult();
   }, [resetHotspotResult]);
 
@@ -827,6 +887,46 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
       />
     </div>
   );
+  // 标题后的范围槽：固定 w-28，三种状态同宽，切换深度/选目录都不会撑高或挤动标题行。
+  // 快速模式显示「仅 AppData」而不是空占位，让用户始终知道当前扫的是什么。
+  const scopeSlot = customDir ? (
+    <div
+      className="flex items-center gap-1 w-28 min-w-0 shrink-0 pl-2.5 pr-1 py-1.5 rounded-lg bg-[var(--bg-hover)] text-xs text-[var(--text-primary)]"
+      title={customDir}
+      onClick={(event) => event.stopPropagation()}
+    >
+      <FolderOpen className="w-3.5 h-3.5 shrink-0 text-[var(--brand-green)]" />
+      {/* 点胶囊主体重新弹选择框，点 × 清除自定义目录回到盘符/AppData 模式 */}
+      <button
+        type="button"
+        onClick={handlePickFolder}
+        disabled={moduleState.status === 'scanning'}
+        className="min-w-0 flex-1 truncate text-left hover:text-[var(--brand-green)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+        title={moduleT('hotspot.pickFolder')}
+      >
+        {folderDisplayName(customDir)}
+      </button>
+      <button
+        type="button"
+        onClick={handleClearCustomDir}
+        disabled={moduleState.status === 'scanning'}
+        className="p-0.5 rounded hover:bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+        title={moduleT('hotspot.clearFolder')}
+        aria-label={moduleT('hotspot.clearFolder')}
+      >
+        <X className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  ) : fullScanEnabled ? (
+    driveSelector
+  ) : (
+    <span
+      className="inline-flex items-center justify-center w-28 shrink-0 px-2 py-1.5 rounded-lg bg-[var(--bg-hover)] text-xs text-[var(--text-muted)] select-none"
+      title={moduleT('hotspot.appDataOnly')}
+    >
+      {moduleT('hotspot.scopeAppData')}
+    </span>
+  );
 
   // 结果页原来挂一整套阶段耗时卡片，发版后收进浮层：数字留着，位置还给结果列表
   const stageRows = progressLogs
@@ -850,7 +950,7 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
     <ModuleCard
       id="hotspot"
         title={navT('hotspot')}
-        description={`${navT('hotspotDesc')} (${selectedDriveLabel})`}
+        description={navT('hotspotDesc')}
       icon={<Flame className="w-5 h-5 text-[var(--brand-green)]" />}
       status={moduleState.status}
       fileCount={moduleState.fileCount}
@@ -858,28 +958,42 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
       countLabel={moduleT('hotspot.folders')}
       onScan={handleScan}
       scanButtonText={moduleState.status === 'scanning' ? t('scanningShort') : t('startScan')}
-      scanDisabled={Boolean(fullScanEnabled && selectedDrive && !selectedDrive.is_ntfs)}
+      scanDisabled={Boolean(fullScanEnabled && !customDir && selectedDrive && !selectedDrive.is_ntfs)}
       error={error}
+      titleExtra={scopeSlot}
       headerExtra={
-        // 深度扫描开关 + 停止按钮。停止按钮和"扫描中…"按钮同一行：
-        // 用户要中断时视线在右上角，不该去正文里找。
+        // 右侧操作区：自定义目录固定完整分析后只剩停止/开始，不再堆盘符与深度开关。
+        // 停止按钮和"扫描中…"按钮同一行：用户要中断时视线在右上角，不该去正文里找。
         <div className="flex items-center gap-2">
-          {/* 盘符选择器跟深度扫描开关同排：原来放在标题行，标题行是 flex-wrap，
-              开关一点选择器就被挤到第二行，整张卡片高度突然跳一下。 */}
-          {fullScanEnabled && driveSelector}
-          <button
-            onClick={() => setFullScanEnabled(!fullScanEnabled)}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-              fullScanEnabled
-                ? 'bg-[var(--brand-green)] text-white'
-                : 'bg-[var(--bg-main)] text-[var(--text-muted)] hover:text-[var(--text-primary)] border border-[var(--border-color)]'
-            }`}
-            title={fullScanEnabled ? moduleT('hotspot.fullScanOn') : moduleT('hotspot.appDataOnly')}
-          >
-            <Eye className="w-3.5 h-3.5" />
-            {moduleT('hotspot.deepScan')}
-          </button>
-          {moduleState.status === 'scanning' && fullScanEnabled && (
+          {!customDir && (
+            <>
+              <button
+                type="button"
+                onClick={handlePickFolder}
+                disabled={moduleState.status === 'scanning'}
+                title={moduleT('hotspot.pickFolder')}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--bg-hover)] text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                <span>{moduleT('hotspot.pickFolder')}</span>
+              </button>
+              {/* 深度开关统一走 ui/Switch 胶囊，和垃圾清理的「深度发现」保持同一种交互；
+                  自定义目录没有深浅二选一，直接隐藏。 */}
+              <label
+                className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-hover)] text-xs text-[var(--text-muted)] cursor-pointer select-none"
+                title={fullScanEnabled ? moduleT('hotspot.fullScanOn') : moduleT('hotspot.appDataOnly')}
+              >
+                <span>{moduleT('hotspot.deepScan')}</span>
+                <Switch
+                  checked={fullScanEnabled}
+                  disabled={moduleState.status === 'scanning'}
+                  onChange={handleDeepScanToggle}
+                  aria-label={moduleT('hotspot.deepScan')}
+                />
+              </label>
+            </>
+          )}
+          {moduleState.status === 'scanning' && (customDir || fullScanEnabled) && (
             <StopScanButton onClick={handleStopScan} />
           )}
         </div>
@@ -897,21 +1011,27 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
         <div className="p-4">
           <ModuleScanProgress
             title={
-              fullScanEnabled
-                ? moduleT('hotspot.deepScanning', { drive: selectedDriveLabel })
-                : moduleT('hotspot.scanningAppData')
+              customDir
+                ? moduleT('hotspot.scanningFolder', { name: folderDisplayName(customDir) })
+                : fullScanEnabled
+                  ? moduleT('hotspot.deepScanning', { drive: selectedDriveLabel })
+                  : moduleT('hotspot.scanningAppData')
             }
             description={
-              fullScanEnabled ? moduleT('hotspot.deepScanWait') : moduleT('hotspot.quickScanWait')
+              customDir
+                ? moduleT('hotspot.folderScanWait')
+                : fullScanEnabled
+                  ? moduleT('hotspot.deepScanWait')
+                  : moduleT('hotspot.quickScanWait')
             }
             footer={
-              fullScanEnabled &&
-              (!settings.hotspotIgnoreSystemDirs || (selectedDrive && !selectedDrive.is_ntfs)) ? (
+              (customDir || fullScanEnabled) &&
+              (!settings.hotspotIgnoreSystemDirs || (targetDrive && !targetDrive.is_ntfs)) ? (
                 <div className="space-y-1 text-xs text-[var(--color-warning)]">
                   {!settings.hotspotIgnoreSystemDirs && (
                     <p>⚠ {moduleT('hotspot.systemFilterOff')}</p>
                   )}
-                  {selectedDrive && !selectedDrive.is_ntfs && (
+                  {targetDrive && !targetDrive.is_ntfs && (
                     <p>{moduleT('hotspot.notNtfs')}</p>
                   )}
                 </div>
@@ -930,7 +1050,7 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
           {scanResult.is_full_scan && (
             <div className="flex items-center gap-2 px-3 py-2 bg-[var(--notice-info-fill)] rounded-lg text-xs text-[var(--notice-info-text)]">
               <Eye className="w-4 h-4 flex-shrink-0" />
-              <span>{moduleT('hotspot.deepScanReadOnly')}</span>
+              <span>{customDir ? moduleT('hotspot.customReadOnly') : moduleT('hotspot.deepScanReadOnly')}</span>
             </div>
           )}
 
@@ -944,9 +1064,21 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
             </div>
           )}
 
+          {/* 本次扫描的目录：自定义目录 / 盘根 / AppData 都明确展示，方便确认分析范围 */}
+          {scanResult.scan_root && (
+            <div
+              className="flex items-center gap-1.5 px-3 pt-4 text-xs text-[var(--text-muted)]"
+              title={scanResult.scan_root}
+            >
+              <FolderOpen className="w-3.5 h-3.5 shrink-0 text-[var(--brand-green)]" />
+              <span className="shrink-0">{moduleT('hotspot.scanRoot')}:</span>
+              <span className="truncate font-medium text-[var(--text-primary)]">{scanResult.scan_root}</span>
+            </div>
+          )}
+
           {/* 统计摘要 */}
           <div className="flex items-center justify-between px-1 text-xs text-[var(--text-muted)]">
-            <div className="flex items-center gap-4 mt-4">
+            <div className="flex items-center gap-4">
               <span>{moduleT('hotspot.folderCount', { count: scanResult.total_folders_scanned.toLocaleString() })}</span>
               <span title={moduleT('hotspot.coverageTitle')}>
                 {moduleT('hotspot.coverage')}{' '}
@@ -1033,6 +1165,7 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
       {selectedPath && (
         <DrillDownModal
           initialPath={selectedPath}
+          readOnly={Boolean(customDir)}
           onClose={() => setSelectedPath(null)}
           onCleanupDone={handleModalCleanupDone}
         />

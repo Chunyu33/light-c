@@ -18,7 +18,7 @@
   "contextMenu": "右鍵選單清理",
   "contextMenuDesc": "掃描並清理登錄檔中失效的右鍵選單項",
   "hotspot": "大目錄分析",
-  "hotspotDesc": "分析目錄空間佔用，定位佔用空間的元兇",
+  "hotspotDesc": "分析目錄空間佔用",
   "diskGrowth": "磁碟變化分析",
   "diskGrowthDesc": "對比磁碟快照，定位空間變化來源",
   "shellIcons": "外殼圖示管理",

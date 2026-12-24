@@ -1203,6 +1203,8 @@ export interface HotspotScanResult {
   scanned_total_size: number;
   /** 鏄惁涓烘繁搴︽壂鎻忔ā寮?*/
   is_full_scan: boolean;
+  /** 本次实际扫描的根目录（AppData、盘根或用户自选目录） */
+  scan_root?: string;
   /** 实际使用的引擎：mft / walkdir。深度扫描降级时前端据此提示口径差异 */
   backend?: string;
 }
@@ -1250,8 +1252,9 @@ export async function scanHotspot(
   sizeThresholdMb?: number,
   ignoreSystemDirs?: boolean,
   driveLetter?: string,
+  customPath?: string | null,
 ): Promise<HotspotScanResult> {
-  return invoke<HotspotScanResult>('scan_hotspot', { topN, fullScan, maxDepth, sizeThresholdMb, ignoreSystemDirs, driveLetter });
+  return invoke<HotspotScanResult>('scan_hotspot', { topN, fullScan, maxDepth, sizeThresholdMb, ignoreSystemDirs, driveLetter, customPath });
 }
 
 /**
@@ -1903,8 +1906,8 @@ export async function clearSelectedLocalData(itemIds: string[]): Promise<ClearLo
 /**
  * 鎵撳紑绯荤粺鏂囦欢澶归€夋嫨瀵硅瘽妗? * @returns 鐢ㄦ埛閫夋嫨鐨勬枃浠跺す璺緞锛屽彇娑堝垯杩斿洖 null
  */
-export async function pickFolderDialog(): Promise<string | null> {
-  return invoke<string | null>('pick_folder_dialog');
+export async function pickFolderDialog(title?: string): Promise<string | null> {
+  return invoke<string | null>('pick_folder_dialog', { title: title ?? null });
 }
 
 // ============================================================================

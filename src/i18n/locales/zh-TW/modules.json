@@ -485,6 +485,15 @@
     "exportDepthNote": "報告中的目錄明細最多展示三層，資料來自本次分析結果。"
   },
   "hotspot": {
+    "scanRoot": "掃描目錄",
+    "scopeAppData": "僅 AppData",
+    "customReadOnly": "自選目錄分析：僅供檢視，不提供清理",
+    "folderScanWait": "分析可能需要較長時間，請耐心等候",
+    "pickFolder": "選擇目錄",
+    "clearFolder": "清除所選目錄",
+    "pickFolderTitle": "選擇要分析的目錄",
+    "pickFolderFailed": "選擇目錄失敗",
+    "scanningFolder": "正在分析 {{name}}...",
     "expandChildren": "展開子目錄",
     "collapseChildren": "收合子目錄",
     "scanning": "正在掃描大目錄",

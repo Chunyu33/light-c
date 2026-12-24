@@ -18,7 +18,7 @@
   "contextMenu": "Context Menu Cleaner",
   "contextMenuDesc": "Scan and clean invalid context-menu entries in the registry",
   "hotspot": "Directory Analyzer",
-  "hotspotDesc": "Analyze directory usage and locate the biggest space consumers",
+  "hotspotDesc": "Analyze directory usage",
   "diskGrowth": "Disk Growth Analysis",
   "diskGrowthDesc": "Compare disk snapshots to locate sources of space changes",
   "shellIcons": "Shell Icons",

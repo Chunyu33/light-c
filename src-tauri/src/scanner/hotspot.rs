@@ -63,6 +63,9 @@ pub struct HotspotScanResult {
     pub scanned_total_size: u64,
     /// 是否为深度扫描模式
     pub is_full_scan: bool,
+    /// 本次实际扫描的根目录（AppData、盘根或用户自选目录）
+    #[serde(default)]
+    pub scan_root: String,
     /// 实际使用的引擎（mft / walkdir）。深度扫描降级时前端据此提示口径差异；
     /// AppData 模式不区分引擎，留空
     #[serde(default)]
@@ -336,9 +339,64 @@ pub(crate) fn is_hidden_by_path(path: &Path) -> bool {
 /// 计算 path 相对于 root 的层级深度
 /// 例如 root=C:\ 时，C:\Users → 1，C:\Users\Evan → 2
 fn calculate_relative_depth(root: &Path, path: &Path) -> usize {
-    path.strip_prefix(root)
-        .map(|p| p.components().count())
-        .unwrap_or(0)
+    if let Ok(rest) = path.strip_prefix(root) {
+        return rest.components().count();
+    }
+    // Windows 路径大小写不敏感：MFT 地图里的目录名大小写可能与用户选择的路径不同，
+    // strip_prefix 失败时按字符串边界做 ASCII 大小写无关比较兜底。
+    relative_depth_to_root(path, root).unwrap_or(0)
+}
+
+/// 判断 `path` 是否位于 `root` 之下并返回相对深度（root 本身为 0；不在其下返回 None）。
+///
+/// 自定义目录深度扫描时，MFT 返回的是整盘目录地图，需要按用户所选根目录裁剪子树；
+/// 同时兼容盘根（`C:\`）与大小写差异，且要求完整路径段边界（`C:\Users2` 不算 `C:\Users` 的子目录）。
+fn relative_depth_to_root(path: &Path, root: &Path) -> Option<usize> {
+    let path_str = path.to_string_lossy().replace('/', "\\");
+    let root_str = root.to_string_lossy().replace('/', "\\");
+    // 盘根 trim 掉尾部分隔符后是 "C:"，其余目录是完整路径；统一只用于前缀比较。
+    let trimmed_root = root_str.trim_end_matches('\\');
+    if trimmed_root.is_empty() || path_str.len() < trimmed_root.len() {
+        return None;
+    }
+    let prefix = path_str.get(..trimmed_root.len())?;
+    if !prefix.eq_ignore_ascii_case(trimmed_root) {
+        return None;
+    }
+    let remainder = &path_str[trimmed_root.len()..];
+    if remainder.is_empty() {
+        return Some(0);
+    }
+    // 必须是分隔符边界，避免把 C:\Users2 当成 C:\Users 的子目录。
+    let Some(stripped) = remainder.strip_prefix('\\') else {
+        return None;
+    };
+    let trimmed_remainder = stripped.trim_matches('\\');
+    if trimmed_remainder.is_empty() {
+        // 仅多了尾部分隔符（如 root=C:\ 与 path=C:\）
+        return Some(0);
+    }
+    Some(trimmed_remainder.matches('\\').count() + 1)
+}
+
+/// 从整盘目录地图中裁剪出位于 `root` 下的子树（含 root 自身）。
+fn filter_cache_under_root(
+    cache: &HashMap<PathBuf, FolderStats>,
+    root: &Path,
+) -> HashMap<PathBuf, FolderStats> {
+    cache
+        .iter()
+        .filter(|(path, _)| relative_depth_to_root(path, root).is_some())
+        .map(|(path, stats)| (path.clone(), *stats))
+        .collect()
+}
+
+/// 按大小写无关的路径前缀找到 `root` 自身的统计信息（MFT 地图键的大小写可能与入参不同）。
+fn find_folder_stats(cache: &HashMap<PathBuf, FolderStats>, root: &Path) -> Option<FolderStats> {
+    cache
+        .iter()
+        .find(|(path, _)| relative_depth_to_root(path, root) == Some(0))
+        .map(|(_, stats)| *stats)
 }
 
 // ============================================================================
@@ -401,6 +459,9 @@ pub struct HotspotScanner {
     ignore_system_dirs: bool,
     /// 深度扫描目标盘符；AppData 模式仍按当前用户目录扫描，不受此字段影响。
     drive_letter: char,
+    /// 用户自选的扫描根目录：设置后取代 AppData / 盘根作为扫描范围；
+    /// 快速模式对所选目录做祖先聚合，深度模式复用全盘引擎后只保留该目录子树。
+    custom_root: Option<PathBuf>,
 }
 
 impl HotspotScanner {
@@ -419,6 +480,7 @@ impl HotspotScanner {
             size_threshold: MIN_SIZE_THRESHOLD,
             ignore_system_dirs: true, // 默认忽略系统目录，保持现有行为
             drive_letter: 'C',
+            custom_root: None,
         }
     }
 
@@ -458,10 +520,16 @@ impl HotspotScanner {
         self
     }
 
+    /// 设置用户自选的扫描根目录（绝对路径）；设置后扫描范围不再是 AppData 或盘根。
+    pub fn with_custom_root(mut self, root: PathBuf) -> Self {
+        self.custom_root = Some(root);
+        self
+    }
+
     /// 执行扫描（无进度通知，仅用于 AppData 浅扫描和旧 API 兼容）
     /// 深度扫描请使用 `scan_with_ui()` 以获取实时进度
     pub fn scan(&self) -> Result<HotspotScanResult, String> {
-        if self.full_scan {
+        if self.full_scan || self.custom_root.is_some() {
             log::warn!("深度扫描建议使用 scan_with_ui() 以获得进度反馈");
             self.scan_full_disk(None) // 不发送进度事件
         } else {
@@ -472,7 +540,8 @@ impl HotspotScanner {
     /// 执行扫描（带实时进度通知）
     /// 前端通过监听 `hotspot-scan:progress` 事件展示进度条
     pub fn scan_with_ui(&self, app_handle: &tauri::AppHandle) -> Result<HotspotScanResult, String> {
-        if self.full_scan {
+        // 自定义目录固定按完整分析走（深度引擎 + 只读），不受快速模式的 AppData 口径影响。
+        if self.full_scan || self.custom_root.is_some() {
             self.scan_full_disk(Some(app_handle))
         } else {
             self.scan_appdata()
@@ -553,9 +622,25 @@ impl HotspotScanner {
             scan_duration_ms,
             scanned_total_size,
             is_full_scan: false,
+            scan_root: appdata_path.to_string_lossy().to_string(),
             // AppData 模式不区分引擎，不参与前端的降级口径提示
             backend: String::new(),
         })
+    }
+
+    /// 自定义目录的扫描结果一律关闭清理入口（只读分析），递归覆盖所有子节点。
+    fn disable_cleanup_for_custom(&self, entries: &mut [HotspotEntry]) {
+        if self.custom_root.is_none() {
+            return;
+        }
+        Self::mark_entries_read_only(entries);
+    }
+
+    fn mark_entries_read_only(entries: &mut [HotspotEntry]) {
+        for entry in entries {
+            entry.is_safe_to_clean = false;
+            Self::mark_entries_read_only(&mut entry.children);
+        }
     }
 
     // ========================================================================
@@ -573,7 +658,12 @@ impl HotspotScanner {
 
         let start_time = std::time::Instant::now();
 
-        let scan_root = PathBuf::from(format!("{}:\\", self.drive_letter));
+        // 自定义目录：深度扫描复用全盘引擎保证性能（性能优先），MFT 地图再按所选目录裁剪子树。
+        let is_custom_root = self.custom_root.is_some();
+        let scan_root = self
+            .custom_root
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(format!("{}:\\", self.drive_letter)));
         let first_level_dirs: Vec<PathBuf> = match std::fs::read_dir(&scan_root) {
             Ok(entries) => entries
                 .filter_map(|e| e.ok())
@@ -581,7 +671,7 @@ impl HotspotScanner {
                 .filter(|p| p.is_dir())
                 .filter(|p| !Self::should_skip_scan(p))
                 .collect(),
-            Err(e) => return Err(format!("无法读取 {} 盘根目录: {}", self.drive_letter, e)),
+            Err(e) => return Err(format!("无法读取扫描目录 {}: {}", scan_root.display(), e)),
         };
 
         let total_first_level = first_level_dirs.len();
@@ -654,7 +744,13 @@ impl HotspotScanner {
                 );
 
                 used_backend = actual_backend;
-                ancestor_cache = mft_map;
+                // 自定义目录：MFT 返回整盘地图，裁剪到所选目录子树；
+                // 盘根模式保持整盘地图（与原有全盘扫描一致）。
+                ancestor_cache = if is_custom_root {
+                    filter_cache_under_root(&mft_map, &scan_root)
+                } else {
+                    mft_map
+                };
 
                 log::info!(
                     "[全盘扫描] {} 引擎完成，{} 个目录，开始构建结果...",
@@ -662,7 +758,7 @@ impl HotspotScanner {
                     ancestor_cache.len()
                 );
 
-                if let Some(root_stats) = ancestor_cache.get(&scan_root) {
+                if let Some(root_stats) = find_folder_stats(&ancestor_cache, &scan_root) {
                     // MFT 聚合后的每个目录都包含全部后代，不能把列表项大小再次相加，否则会重复计算祖先目录。
                     total_size.store(root_stats.total_size, Ordering::Relaxed);
                 }
@@ -670,7 +766,7 @@ impl HotspotScanner {
                 // 从 ancestor_cache 构建 all_entries（与 Walkdir 路径一致的逻辑）
                 for (path, stats) in &ancestor_cache {
                     if stats.total_size >= self.size_threshold {
-                        let depth = calculate_relative_depth(&scan_root, path);
+                        let depth = relative_depth_to_root(path, &scan_root).unwrap_or(0);
                         if depth > 0 && depth <= self.max_display_depth {
                             total_scanned.fetch_add(1, Ordering::Relaxed);
                             all_entries.push(Self::build_entry(path, stats, depth as u8, true));
@@ -788,7 +884,9 @@ impl HotspotScanner {
                 let _ = app.emit("hotspot-scan:cancelled", ());
             }
             all_entries.sort_by(|a, b| b.total_size.cmp(&a.total_size));
-            let partial: Vec<HotspotEntry> = all_entries.into_iter().take(self.top_n).collect();
+            let mut partial: Vec<HotspotEntry> = all_entries.into_iter().take(self.top_n).collect();
+            // 自定义目录只读分析：取消时的半截结果同样不提供清理入口。
+            self.disable_cleanup_for_custom(&mut partial);
             return Ok(HotspotScanResult {
                 entries: partial,
                 // 目录总数统一取聚合缓存的实际目录数：以前 MFT 引擎算的是达阈值条目数、
@@ -797,6 +895,7 @@ impl HotspotScanner {
                 scan_duration_ms: start_time.elapsed().as_millis() as u64,
                 scanned_total_size: total_size.load(Ordering::Relaxed),
                 is_full_scan: true,
+                scan_root: scan_root.to_string_lossy().to_string(),
                 backend: used_backend.code().to_string(),
             });
         }
@@ -850,6 +949,8 @@ impl HotspotScanner {
             entry.children =
                 build_tree_children_from_index(&entry_path, child_max_depth, &child_index, true);
         }
+        // 自定义目录只读分析：深度结果也不提供清理入口。
+        self.disable_cleanup_for_custom(&mut entries);
 
         let scan_duration_ms = start_time.elapsed().as_millis() as u64;
 
@@ -877,6 +978,7 @@ impl HotspotScanner {
             scan_duration_ms,
             scanned_total_size: total_size.load(Ordering::Relaxed),
             is_full_scan: true,
+            scan_root: scan_root.to_string_lossy().to_string(),
             backend: used_backend.code().to_string(),
         })
     }
@@ -1621,6 +1723,7 @@ impl HotspotScanner {
             scan_duration_ms,
             scanned_total_size,
             is_full_scan: false,
+            scan_root: target.to_string_lossy().to_string(),
             backend: String::new(),
         })
     }
@@ -1700,5 +1803,68 @@ mod tests {
             "C:\\Users\\Evan\\AppData\\Local\\SomeApp\\Cache"
         ))
         .is_none());
+    }
+
+    /// 自定义扫描根裁剪依赖大小写无关、带路径段边界的相对深度判断。
+    #[test]
+    fn relative_depth_handles_drive_root_case_and_boundaries() {
+        assert_eq!(relative_depth_to_root(Path::new(r"C:\"), Path::new(r"C:\")), Some(0));
+        assert_eq!(
+            relative_depth_to_root(Path::new(r"C:\Users\Evan"), Path::new(r"C:\")),
+            Some(2)
+        );
+        assert_eq!(
+            relative_depth_to_root(Path::new(r"c:\users\evan"), Path::new(r"C:\Users")),
+            Some(1)
+        );
+        assert_eq!(
+            relative_depth_to_root(Path::new(r"C:\Users\"), Path::new(r"C:\Users")),
+            Some(0)
+        );
+        // 相似前缀不能当成子目录
+        assert_eq!(
+            relative_depth_to_root(Path::new(r"C:\Users2\Evan"), Path::new(r"C:\Users")),
+            None
+        );
+        assert_eq!(
+            relative_depth_to_root(Path::new(r"D:\Users\Evan"), Path::new(r"C:\Users")),
+            None
+        );
+    }
+
+    /// 自定义目录深度扫描：复用全盘引擎后按目录裁剪，结果仍标记扫描根且只读。
+    #[test]
+    fn custom_root_deep_scan_limits_to_subtree_and_is_read_only() {
+        let root = std::env::temp_dir().join(format!(
+            "lightc-hotspot-custom-deep-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let target = root.join("SomeApp");
+        std::fs::create_dir_all(target.join("nested")).expect("创建测试目录");
+        std::fs::write(target.join("nested").join("data.bin"), vec![0u8; 1_200_000])
+            .expect("写入测试文件");
+
+        // 用一个不存在的盘符强制走 walkdir 分支，避免测试机管理员身份触发整盘 MFT 扫描；
+        // 即使 full_scan 传 false，只要设置了自定义目录也必须走完整分析（只读）。
+        let scanner = HotspotScanner::new(false, 10)
+            .with_custom_root(root.clone())
+            .with_drive_letter('Z')
+            .with_size_threshold(1);
+        let result = scanner.scan().expect("自定义目录深度扫描");
+        assert_eq!(result.scan_root, root.to_string_lossy());
+        assert!(result.is_full_scan);
+        // 根下条目会按热点规则展开到子目录（一级容器被展开），但结果必须全部落在所选目录内。
+        assert!(!result.entries.is_empty(), "应能扫到所选目录下的条目");
+        assert!(result
+            .entries
+            .iter()
+            .all(|entry| entry.path.to_lowercase().contains("lightc-hotspot-custom-deep")));
+        assert!(result
+            .entries
+            .iter()
+            .all(|entry| !entry.is_safe_to_clean && entry.children.iter().all(|child| !child.is_safe_to_clean)));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

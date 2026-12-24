@@ -15,7 +15,7 @@ LightC is a Windows desktop utility for safe junk cleanup, disk analysis, and sy
 - **Uninstall Leftovers** — Detect probable remnants of removed applications across common locations using confidence-based results.
 - **Registry Cleanup** — Find orphaned registry references and provide backup-aware cleanup with operation feedback.
 - **Context Menu Cleaner** — Review invalid context-menu entries and remove unwanted shell integrations.
-- **Directory Analyzer** — Inspect directory space usage, drill into large folders, and clean supported temporary caches.
+- **Directory Analyzer** — Inspect directory space usage for a whole drive or any folder you choose, drill into large folders, and clean supported temporary caches.
 - **Disk Growth Analysis** — Compare disk snapshots to locate changed files and directories over time.
 - **Shell Icons** — Manage third-party This PC shell icons with registry/ACL backup, restore, and anti-respawn protection.
 - **AI Model Storage** — Analyze local model, LoRA, embedding, and related cache storage, then remove selected model data.

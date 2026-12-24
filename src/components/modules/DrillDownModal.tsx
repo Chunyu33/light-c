@@ -199,15 +199,17 @@ interface ModalEntryItemProps {
   onOpenFolder: (path: string) => void;
   onCleanup: (entry: HotspotEntry) => void;
   onSearch: (path: string) => void;
+  /** 只读模式：隐藏清理按钮（自定义目录分析不允许删除） */
+  readOnly?: boolean;
 }
 
 // 使用 React.memo 避免列表项无关重渲染（父组件 state 变化时不波及已渲染的条目）
 const ModalEntryItem = memo(function ModalEntryItem({
-  entry, rank, maxSize, onDrillDown, onOpenFolder, onCleanup, onSearch,
+  entry, rank, maxSize, onDrillDown, onOpenFolder, onCleanup, onSearch, readOnly = false,
 }: ModalEntryItemProps) {
   const { t: moduleT } = useTranslation('modules');
   const percentage = maxSize > 0 ? (entry.total_size / maxSize) * 100 : 0;
-  const canCleanup = entry.is_safe_to_clean && entry.is_cache && !entry.is_program && !entry.is_protected;
+  const canCleanup = !readOnly && entry.is_safe_to_clean && entry.is_cache && !entry.is_program && !entry.is_protected;
 
   return (
     <div
@@ -324,13 +326,15 @@ const ModalEntryItem = memo(function ModalEntryItem({
 interface DrillDownModalProps {
   /** 初始路径（点击下钻时传入的路径） */
   initialPath: string;
+  /** 只读模式（自定义目录分析）：不显示清理入口，只允许查看/下钻/搜索 */
+  readOnly?: boolean;
   /** 关闭回调 */
   onClose: () => void;
   /** 清理发生后的同步回调（通知主界面刷新） */
   onCleanupDone?: () => void;
 }
 
-export function DrillDownModal({ initialPath, onClose, onCleanupDone }: DrillDownModalProps) {
+export function DrillDownModal({ initialPath, readOnly = false, onClose, onCleanupDone }: DrillDownModalProps) {
   const { t: moduleT } = useTranslation('modules');
   const { t } = useTranslation('common');
   const { showToast } = useToast();
@@ -564,6 +568,7 @@ export function DrillDownModal({ initialPath, onClose, onCleanupDone }: DrillDow
                   onOpenFolder={handleOpenFolder}
                   onCleanup={setCleanupTarget}
                   onSearch={handleSearch}
+                  readOnly={readOnly}
                 />
               ))}
 
