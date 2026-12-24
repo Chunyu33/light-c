@@ -80,6 +80,19 @@ function isUnknownContextMenuEntry(entry: Pick<ContextMenuEntry, 'exe_status'>):
   return entry.exe_status === 'unknown';
 }
 
+/**
+ * 当前为什么不能由 AI 清理：系统保护项一律不可操作；
+ * 非管理员下 HKLM 条目也要写入系统注册表，提前标注免得提议后才失败。
+ */
+function getContextMenuBlockedReason(
+  entry: ContextMenuEntry,
+  isAdmin: boolean | null,
+): string | undefined {
+  if (entry.is_system_protected) return '系统保护项，不允许清理';
+  if (entry.needs_admin && isAdmin === false) return '需要管理员权限';
+  return undefined;
+}
+
 // ============================================================================
 // 子组件：条目行
 // ============================================================================
@@ -300,7 +313,7 @@ export function ContextMenuModule({ isPageActive = true }: ModuleRenderProps) {
 
   // ── 本地状态 ──────────────────────────────────────────────────────────────
   const [scanResult, setScanResult] = useState<ContextMenuScanResult | null>(null);
-  // 接入 AI 助手（只读）：只给摘要，不提供操作动作。
+  // 接入 AI 助手：只读 + 可勾选/清理。删除同样走模块原有入口（含 .reg 自动备份）。
   useAiModuleBridge('context-menu', {
     // 只读读取：让助手能"往下看"到底有哪些条目（一次一页，由模型决定要不要继续）。
     readItems: (_targetId, offset, limit) => {
@@ -351,6 +364,47 @@ export function ContextMenuModule({ isPageActive = true }: ModuleRenderProps) {
     summary: () => {
       if (!scanResult) return null;
       return `扫描到 ${scanResult.entries.length} 项右键菜单入口，其中 ${scanResult.invalid_count} 项指向已失效的程序。`;
+    },
+    // 可操作项 = 扫描到的全部条目；受保护项与当前权限不可写的 HKLM 项标注原因，不进入建议/删除清单。
+    targets: () =>
+      (scanResult?.entries ?? []).map((entry) => ({
+        id: entry.id,
+        label: entry.display_name || entry.key_name,
+        detail: [
+          entry.registry_path,
+          entry.exe_status === 'missing'
+            ? '文件已不存在（失效）'
+            : entry.exe_status === 'unknown'
+              ? '无法判定是否有效'
+              : '目标文件存在',
+          entry.needs_admin ? '需要管理员权限' : '',
+        ].filter(Boolean).join(' · '),
+        actionBlockedReason: getContextMenuBlockedReason(entry, isAdmin),
+      })),
+    // P3a：只把当前扫描里可操作的条目加入勾选状态，复用模块自己的 selectedIds。
+    onSelect: (ids) => {
+      const selectable = new Set(
+        (scanResult?.entries ?? [])
+          .filter((entry) => !getContextMenuBlockedReason(entry, isAdmin))
+          .map((entry) => entry.id),
+      );
+      const picked = ids.filter((id) => selectable.has(id));
+      if (picked.length === 0) return;
+      setSelectedIds((previous) => new Set([...previous, ...picked]));
+    },
+    // P3b：AI 用户确认后同样走 runContextMenuDelete（删除前的 .reg 备份与清理日志不变）。
+    onDelete: async (ids) => {
+      setIsDeleting(true);
+      try {
+        return await runContextMenuDelete(ids);
+      } catch (error) {
+        console.error('删除右键菜单条目失败:', error);
+        setDeleteError(String(error));
+        setDeleteErrors([String(error)]);
+        return { deletedCount: 0, failures: [{ name: '', reason: String(error) }] };
+      } finally {
+        setIsDeleting(false);
+      }
     },
   });
 
@@ -507,80 +561,116 @@ export function ContextMenuModule({ isPageActive = true }: ModuleRenderProps) {
     }
   }, []);
 
-  /** 执行删除 */
-  const handleDelete = useCallback(async () => {
-    if (selectedIds.size === 0 || !scanResult) return;
+  /**
+   * 按 id 子集删除右键菜单条目：界面「删除选中」与 AI 确认删除共用同一条路径，
+   * 这样备份、清理日志、失败提示与列表/勾选同步都只有一份实现。
+   * 目标失效或受保护时返回失败明细，不抛异常；后端异常由调用方处理。
+   */
+  const runContextMenuDelete = useCallback(async (ids: string[]) => {
+    if (!scanResult || ids.length === 0) {
+      return { deletedCount: 0, failures: [{ name: '', reason: '当前没有可清理的扫描结果' }] };
+    }
+    const requested = new Set(ids);
+    const targetEntries = scanResult.entries.filter((entry) => requested.has(entry.id));
+    const blockedFailures = targetEntries
+      .filter((entry) => getContextMenuBlockedReason(entry, isAdmin))
+      .map((entry) => ({
+        name: entry.display_name || entry.key_name,
+        reason: getContextMenuBlockedReason(entry, isAdmin) as string,
+      }));
+    const entriesToDelete = targetEntries.filter(
+      (entry) => !getContextMenuBlockedReason(entry, isAdmin),
+    );
+    if (entriesToDelete.length === 0) {
+      return {
+        deletedCount: 0,
+        failures: blockedFailures.length > 0
+          ? blockedFailures
+          : [{ name: '', reason: '目标已不存在或当前不可处理，请重新扫描' }],
+      };
+    }
 
-    setIsDeleting(true);
     setDeleteError(null);
     setDeleteErrors([]);
     setShowErrorDetails(false);
 
+    const requests: ContextMenuDeleteRequest[] = entriesToDelete.map((entry) => ({
+      id: entry.id,
+      reg_root: entry.reg_root,
+      reg_subpath: entry.reg_subpath,
+    }));
+    const result = await deleteContextMenuEntries(requests);
+
+    // 记录清理日志
+    const nameById = new Map(
+      entriesToDelete.map((entry) => [entry.id, entry.display_name || entry.key_name]),
+    );
+    const failedIds = new Set(
+      result.details.filter((detail) => !detail.success).map((detail) => detail.id),
+    );
+    const logEntries: CleanupLogEntryInput[] = requests.map((req) => {
+      const detail = result.details.find((item) => item.id === req.id);
+      return {
+        category: '右键菜单清理',
+        path: `${req.reg_root}\\${req.reg_subpath}`,
+        size: 0,
+        success: !failedIds.has(req.id),
+        error_message: detail?.error ?? undefined,
+      };
+    });
+    recordCleanupAction(logEntries).catch((err) =>
+      console.warn('记录清理日志失败:', err),
+    );
+
+    // 收集失败信息
+    const errorMessages = result.details
+      .filter((detail) => !detail.success && detail.error)
+      .map((detail) => detail.error as string);
+    if (errorMessages.length > 0) {
+      setDeleteError(t('failedCount', { count: errorMessages.length }));
+      setDeleteErrors(errorMessages);
+    }
+
+    // 从结果中移除已成功删除的条目
+    const successIds = new Set(
+      result.details.filter((detail) => detail.success).map((detail) => detail.id),
+    );
+    const remainingEntries = scanResult.entries.filter((entry) => !successIds.has(entry.id));
+    const newInvalidCount = remainingEntries.filter(isInvalidContextMenuEntry).length;
+    setScanResult({
+      ...scanResult,
+      entries: remainingEntries,
+      invalid_count: newInvalidCount,
+    });
+
+    // 更新选中状态（仅保留失败的）
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+      successIds.forEach((id) => next.delete(id));
+      return next;
+    });
+    updateModuleState('contextMenu', { fileCount: newInvalidCount });
+
+    return {
+      deletedCount: result.deleted_count,
+      failures: [
+        ...blockedFailures,
+        ...result.details
+          .filter((detail) => !detail.success)
+          .map((detail) => ({
+            name: nameById.get(detail.id) || detail.id,
+            reason: detail.error || '删除失败',
+          })),
+      ],
+    };
+  }, [isAdmin, scanResult, t, updateModuleState]);
+
+  /** 手动点「删除选中」：沿用模块自己的二次确认弹窗。 */
+  const handleDelete = useCallback(async () => {
+    if (selectedIds.size === 0 || !scanResult) return;
+    setIsDeleting(true);
     try {
-      // 构建删除请求列表
-      const requests: ContextMenuDeleteRequest[] = scanResult.entries
-        .filter((e) => selectedIds.has(e.id))
-        .map((e) => ({
-          id: e.id,
-          reg_root: e.reg_root,
-          reg_subpath: e.reg_subpath,
-        }));
-
-      const result = await deleteContextMenuEntries(requests);
-
-      // 记录清理日志
-      const failedIds = new Set(
-        result.details.filter((d) => !d.success).map((d) => d.id)
-      );
-      const logEntries: CleanupLogEntryInput[] = requests.map((req) => {
-        const detail = result.details.find((d) => d.id === req.id);
-        return {
-          category: '右键菜单清理',
-          path: `${req.reg_root}\\${req.reg_subpath}`,
-          size: 0,
-          success: !failedIds.has(req.id),
-          error_message: detail?.error ?? undefined,
-        };
-      });
-      recordCleanupAction(logEntries).catch((err) =>
-        console.warn('记录清理日志失败:', err)
-      );
-
-      // 收集失败信息
-      const errorMessages = result.details
-        .filter((d) => !d.success && d.error)
-        .map((d) => d.error as string);
-
-      if (errorMessages.length > 0) {
-        setDeleteError(t('failedCount', { count: errorMessages.length }));
-        setDeleteErrors(errorMessages);
-      }
-
-      // 从结果中移除已成功删除的条目
-      const successIds = new Set(
-        result.details.filter((d) => d.success).map((d) => d.id)
-      );
-      const remainingEntries = scanResult.entries.filter((e) => !successIds.has(e.id));
-      const newInvalidCount = remainingEntries.filter(
-        isInvalidContextMenuEntry
-      ).length;
-
-      setScanResult({
-        ...scanResult,
-        entries: remainingEntries,
-        invalid_count: newInvalidCount,
-      });
-
-      // 更新选中状态（仅保留失败的）
-      setSelectedIds((prev) => {
-        const next = new Set(prev);
-        successIds.forEach((id) => next.delete(id));
-        return next;
-      });
-
-      updateModuleState('contextMenu', {
-        fileCount: newInvalidCount,
-      });
+      await runContextMenuDelete(Array.from(selectedIds));
     } catch (err) {
       console.error('删除右键菜单条目失败:', err);
       setDeleteError(String(err));
@@ -589,7 +679,7 @@ export function ContextMenuModule({ isPageActive = true }: ModuleRenderProps) {
       setIsDeleting(false);
       setShowDeleteConfirm(false);
     }
-  }, [selectedIds, scanResult, updateModuleState]);
+  }, [runContextMenuDelete, scanResult, selectedIds]);
 
   // ── 渲染 ─────────────────────────────────────────────────────────────────
   /** 可选中条目（排除系统保护） */

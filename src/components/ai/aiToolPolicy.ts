@@ -23,6 +23,8 @@ export const TOOL_LIST_DIRECTORY = 'list_directory';
 export const TOOL_READ_FILE = 'read_file';
 export const TOOL_SELECT_ITEMS = 'select_items';
 export const TOOL_PROPOSE_DELETE = 'propose_delete';
+/** 评估类建议：只展示可勾选的清理建议，不删数据、不改勾选（后续轮次也能放行） */
+export const TOOL_SUGGEST_CLEANUP = 'suggest_cleanup';
 
 /** 修改模块数据的只读工具：不改任何东西，任何时候都放行 */
 const MODULE_READ_TOOLS = [TOOL_READ_ITEMS, TOOL_READ_ITEM_DETAIL];
@@ -85,6 +87,10 @@ export function buildToolPolicy(input: ToolPolicyInput): ToolPolicy {
   if (actions?.readItemDetail) declared.push(TOOL_READ_ITEM_DETAIL);
   if (fileToolsAllowed) declared.push(...FILE_TOOLS);
 
+  // 建议工具不改数据：只要模块同时具备目标列表与删除能力，评估类提问也允许声明
+  const canSuggestCleanup = Boolean(actions?.resolveTargets && actions?.deleteItems);
+  if (canSuggestCleanup) declared.push(TOOL_SUGGEST_CLEANUP);
+
   // 会改数据的工具只在用户最近确实在要求动手时才声明；提问/了解情况不声明。
   if (looksLikeActionRequest(input.history, input.userText)) {
     if (actions?.selectItems) declared.push(TOOL_SELECT_ITEMS);
@@ -95,6 +101,7 @@ export function buildToolPolicy(input: ToolPolicyInput): ToolPolicy {
   // 会改数据的工具即使本轮声明了，也只能随第一轮一起（后续轮不声明工具，见 handleSend 的说明）。
   const alwaysExecutable = [
     ...MODULE_READ_TOOLS,
+    ...(canSuggestCleanup ? [TOOL_SUGGEST_CLEANUP] : []),
     ...(fileToolsAllowed ? FILE_TOOLS : []),
   ];
   return { declared, alwaysExecutable };

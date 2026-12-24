@@ -55,6 +55,21 @@ const UPDATE_LOCKED_CATEGORIES = new Set(['WindowsUpdate', 'DeliveryOptimization
 /** 后端可能返回的更新原因码；未知原因回退到通用文案，避免界面显示原始 key。 */
 const UPDATE_LOCK_REASONS = new Set(['trusted_installer', 'wuauserv_active', 'winreagent_recent']);
 
+/**
+ * 分类当前为什么不能由 AI 操作（用于目标列表标注与防御性过滤）。
+ * 返回 undefined 表示可操作；文案会进模型上下文，要说清原因。
+ */
+function getCategoryBlockedReason(
+  category: CategoryScanResult,
+  updateActive: boolean,
+): string | undefined {
+  if (category.system_managed) return '系统托管，需使用系统磁盘清理';
+  if (updateActive && UPDATE_LOCKED_CATEGORIES.has(category.category)) {
+    return 'Windows 更新进行中，暂不可清理';
+  }
+  return undefined;
+}
+
 function loadDeepScanPreference(): boolean {
   try {
     return JSON.parse(localStorage.getItem(DEEP_SCAN_STORAGE_KEY) ?? 'false') === true;
@@ -224,14 +239,12 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
           `${category.file_count} 个文件`,
           `已勾选 ${category.files.filter((file) => selectedPaths.has(file.path)).length} 个`,
           category.description,
-          // 更新进行中时提前告诉 AI 这类暂时不能选，避免它勾选后被静默跳过。
-          updateStatus?.active && UPDATE_LOCKED_CATEGORIES.has(category.category)
-            ? 'Windows 更新进行中，暂不可清理'
-            : '',
         ].filter(Boolean).join(' · '),
         // 回收站清空后无法恢复，卡片上要单独标出来。
         // 注意不能用 system_managed：那个字段是给 Windows.old 这类系统托管目录用的。
         irreversible: category.category === 'RecycleBin',
+        // 系统托管 / 更新进行中的分类仍提供给模型解释用途，但会标注不可由 AI 操作
+        actionBlockedReason: getCategoryBlockedReason(category, updateStatus?.active === true),
       }));
     },
     // P3a：把 AI 点名的分类勾上。**复用模块自己的 toggleCategorySelection** ——
@@ -243,10 +256,8 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
       for (const id of ids) {
         const category = result.categories.find((item) => item.category === id);
         if (!category) continue;
-        // 系统托管项（旧版 Windows 安装）应用内删不掉，不参与勾选
-        if (category.system_managed) continue;
-        // 更新进行中时更新缓存分类禁止勾选（后端删除入口也会再拦一道）
-        if (updateStatus?.active && UPDATE_LOCKED_CATEGORIES.has(category.category)) continue;
+        // 系统托管 / 更新进行中的分类不参与 AI 勾选（后端删除入口也会再拦一道）
+        if (getCategoryBlockedReason(category, updateStatus?.active === true)) continue;
         toggleCategorySelection(category.display_name, category.files, true);
       }
     },
@@ -306,13 +317,24 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
       }
 
       const paths: string[] = [];
+      const blockedFailures: { name: string; reason: string }[] = [];
       for (const id of ids) {
         const category = result.categories.find((item) => item.category === id);
         if (!category) continue;
+        const blockedReason = getCategoryBlockedReason(category, updateStatus?.active === true);
+        if (blockedReason) {
+          blockedFailures.push({ name: category.display_name, reason: blockedReason });
+          continue;
+        }
         category.files.forEach((file) => paths.push(file.path));
       }
       if (paths.length === 0) {
-        return { deletedCount: 0, failures: [{ name: '', reason: '目标已不存在，请重新扫描' }] };
+        return {
+          deletedCount: 0,
+          failures: blockedFailures.length > 0
+            ? blockedFailures
+            : [{ name: '', reason: '目标已不存在，请重新扫描' }],
+        };
       }
 
       const outcome = await handleDelete(paths, ids);
@@ -325,7 +347,10 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
         needsReboot: outcome.reboot_pending_count > 0,
         // 失败明细**按原因归并**再给：一次清理失败几十条是常事，
         // 逐条列出来只是噪音，用户真正要的是"哪几类原因、各多少条、举个例子"。
-        failures: groupFailuresByReason(outcome.file_results.filter((file) => !file.success)),
+        failures: [
+          ...blockedFailures,
+          ...groupFailuresByReason(outcome.file_results.filter((file) => !file.success)),
+        ],
       };
     },
   });

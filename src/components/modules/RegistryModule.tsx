@@ -42,7 +42,7 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
   const lastScanTriggerRef = useRef(0);
 
   const [scanResult, setScanResult] = useState<RegistryScanResult | null>(null);
-  // 接入 AI 助手（只读）：只给摘要，不提供操作动作。
+  // 接入 AI 助手：只读 + 可勾选/清理。删除走模块原有入口，删除前强制导出 .reg 备份。
   useAiModuleBridge('registry', {
     // 只读读取：让助手能"往下看"到底有哪些条目（一次一页，由模型决定要不要继续）。
     readItems: (_targetId, offset, limit) => {
@@ -76,6 +76,38 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
     summary: () => {
       if (!scanResult) return null;
       return `扫描到 ${scanResult.entries.length} 项可疑的注册表残留，其中 ${scanResult.total_count} 项被判定为可安全清理。`;
+    },
+    // 可操作项 = 扫描结果里的全部残留条目（后端严格校验候选，删除前强制备份）。
+    targets: () =>
+      (scanResult?.entries ?? []).map((entry) => ({
+        id: entry.path,
+        label: entry.name,
+        detail: [
+          entry.path,
+          entry.associated_path ? `引用：${entry.associated_path}` : '',
+          entry.issue,
+        ].filter(Boolean).join(' · '),
+      })),
+    // P3a：只接受当前扫描里仍存在的路径，复用模块自己的 selectedEntries。
+    onSelect: (ids) => {
+      const available = new Set((scanResult?.entries ?? []).map((entry) => entry.path));
+      const picked = ids.filter((id) => available.has(id));
+      if (picked.length === 0) return;
+      setSelectedEntries((previous) => new Set([...previous, ...picked]));
+    },
+    // P3b：用户二次确认后走 runRegistryDelete（与手动删除共用备份、日志与失败处理）。
+    onDelete: async (ids) => {
+      setIsDeleting(true);
+      try {
+        return await runRegistryDelete(ids);
+      } catch (error) {
+        console.error('删除注册表条目失败:', error);
+        setDeleteError(String(error));
+        setDeleteErrors([String(error)]);
+        return { deletedCount: 0, failures: [{ name: '', reason: String(error) }] };
+      } finally {
+        setIsDeleting(false);
+      }
     },
   });
 
@@ -132,63 +164,86 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
     }
   }, [oneClickScanTrigger, handleScan]);
 
-  const handleDelete = useCallback(async () => {
-    if (selectedEntries.size === 0 || !scanResult) return;
+  /**
+   * 按路径子集执行注册表清理：界面「删除选中」与 AI 确认删除共用同一条路径，
+   * 强制备份、清理日志、错误展示与选中状态更新只维护一份。
+   */
+  const runRegistryDelete = useCallback(async (ids: string[]) => {
+    if (!scanResult || ids.length === 0) {
+      return { deletedCount: 0, failures: [{ name: '', reason: '当前没有可清理的扫描结果' }] };
+    }
+    const requested = new Set(ids);
+    const entriesToDelete = scanResult.entries.filter((entry) => requested.has(entry.path));
+    if (entriesToDelete.length === 0) {
+      return {
+        deletedCount: 0,
+        failures: [{ name: '', reason: '目标已不存在，请重新扫描后再试' }],
+      };
+    }
 
-    setIsDeleting(true);
     setDeleteError(null);
     setDeleteErrors([]);
     setShowErrorDetails(false);
 
+    const result = await deleteRegistryEntries(entriesToDelete);
+    setBackupPath(result.backup_path);
+    setPermissionDeniedCount(result.permission_denied_count);
+
+    // 清理日志。
+    // errors[] 与 failed_entries[] 一一对应（后端只收集失败条目），
+    // 必须按 failed_entries 中的下标取错误，不能用条目自身下标直接对齐 ——
+    // 之前用 entriesToDelete[index] 对齐，成功条目会记上别人的错误信息。
+    const failedSet = new Set(result.failed_entries);
+    const logEntries: CleanupLogEntryInput[] = entriesToDelete.map((entry) => {
+      const failIdx = result.failed_entries.indexOf(entry.path);
+      const errorMsg = failIdx >= 0 ? result.errors[failIdx] : undefined;
+      return {
+        category: '注册表冗余',
+        path: `${entry.path}\\${entry.name}`,
+        size: 0,
+        success: !failedSet.has(entry.path),
+        error_message: failedSet.has(entry.path) ? errorMsg : undefined,
+      };
+    });
+    recordCleanupAction(logEntries).catch((err) => {
+      console.warn('记录清理日志失败:', err);
+    });
+
+    if (result.errors.length > 0) {
+      setDeleteError(moduleT('registry.errorSummary', { count: result.errors.length }));
+      setDeleteErrors(result.errors);
+    }
+
+    const remainingEntries = scanResult.entries.filter(
+      (entry) => !requested.has(entry.path) || failedSet.has(entry.path),
+    );
+    setScanResult({
+      ...scanResult,
+      entries: remainingEntries,
+      total_count: remainingEntries.length,
+    });
+
+    // 只有删除失败的条目保持选中，等用户下次重试
+    setSelectedEntries(new Set(result.failed_entries));
+    updateModuleState('registry', { fileCount: remainingEntries.length });
+    triggerHealthRefresh();
+
+    const nameByPath = new Map(entriesToDelete.map((entry) => [entry.path, entry.name]));
+    return {
+      deletedCount: result.deleted_count,
+      failures: result.failed_entries.map((path) => ({
+        name: nameByPath.get(path) || path,
+        reason: result.errors[result.failed_entries.indexOf(path)] || '删除失败',
+      })),
+    };
+  }, [moduleT, scanResult, triggerHealthRefresh, updateModuleState]);
+
+  /** 手动点「删除选中」：沿用模块自己的确认弹窗。 */
+  const handleDelete = useCallback(async () => {
+    if (selectedEntries.size === 0 || !scanResult) return;
+    setIsDeleting(true);
     try {
-      const entriesToDelete = scanResult.entries.filter(
-        e => selectedEntries.has(e.path)
-      );
-
-      const result = await deleteRegistryEntries(entriesToDelete);
-      setBackupPath(result.backup_path);
-      setPermissionDeniedCount(result.permission_denied_count);
-
-      // 清理日志。
-      // errors[] 与 failed_entries[] 一一对应（后端只收集失败条目），
-      // 必须按 failed_entries 中的下标取错误，不能用条目自身下标直接对齐 ——
-      // 之前用 entriesToDelete[index] 对齐，成功条目会记上别人的错误信息。
-      const failedSet = new Set(result.failed_entries);
-      const logEntries: CleanupLogEntryInput[] = entriesToDelete.map((entry) => {
-        const failIdx = result.failed_entries.indexOf(entry.path);
-        const errorMsg = failIdx >= 0 ? result.errors[failIdx] : undefined;
-        return {
-          category: '注册表冗余',
-          path: `${entry.path}\\${entry.name}`,
-          size: 0,
-          success: !failedSet.has(entry.path),
-          error_message: failedSet.has(entry.path) ? errorMsg : undefined,
-        };
-      });
-      recordCleanupAction(logEntries).catch((err) => {
-        console.warn('记录清理日志失败:', err);
-      });
-
-      if (result.errors.length > 0) {
-        setDeleteError(moduleT('registry.errorSummary', { count: result.errors.length }));
-        setDeleteErrors(result.errors);
-      }
-
-      const remainingEntries = scanResult.entries.filter(
-        e => !selectedEntries.has(e.path) || failedSet.has(e.path)
-      );
-
-      setScanResult({
-        ...scanResult,
-        entries: remainingEntries,
-        total_count: remainingEntries.length,
-      });
-
-      // 只有删除失败的条目保持选中，等用户下次重试
-      setSelectedEntries(new Set(result.failed_entries));
-
-      updateModuleState('registry', { fileCount: remainingEntries.length });
-      triggerHealthRefresh();
+      await runRegistryDelete(Array.from(selectedEntries));
     } catch (err) {
       console.error('删除失败:', err);
       setDeleteError(String(err));
@@ -197,7 +252,7 @@ export function RegistryModule({ isPageActive = true }: ModuleRenderProps) {
       setIsDeleting(false);
       setShowDeleteConfirm(false);
     }
-  }, [selectedEntries, scanResult, updateModuleState, triggerHealthRefresh, moduleT]);
+  }, [runRegistryDelete, scanResult, selectedEntries]);
 
   const toggleSelect = useCallback((entry: RegistryEntry) => {
     setSelectedEntries(prev => {

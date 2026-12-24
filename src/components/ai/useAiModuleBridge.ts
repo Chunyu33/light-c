@@ -29,6 +29,11 @@ export interface AiModuleTarget {
   detail?: string;
   /** 删除后不可恢复（回收站这类），界面会单独标注 */
   irreversible?: boolean;
+  /**
+   * 当前为什么不能由 AI 操作（例如系统托管目录、更新进行中）。
+   * 这类项仍会提供给模型用于解释，但不会进入可勾选建议 / 删除提案。
+   */
+  actionBlockedReason?: string;
 }
 
 /**
@@ -88,6 +93,7 @@ export function composeModuleSummary(bridge: AiModuleBridge): string | null {
         const parts = [`[id: ${target.id}]`, target.label];
         if (target.detail) parts.push(target.detail);
         if (target.irreversible) parts.push('（删除后不可恢复）');
+        if (target.actionBlockedReason) parts.push(`（不可由你清理：${target.actionBlockedReason}）`);
         return `- ${parts.join(' · ')}`;
       }),
     );
@@ -129,6 +135,7 @@ export function useAiModuleBridge(moduleId: string, bridge: AiModuleBridge): voi
               label: target.label,
               detail: target.detail,
               irreversible: target.irreversible,
+              blockedReason: target.actionBlockedReason,
             }));
         }
       : undefined,

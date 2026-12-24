@@ -13,6 +13,7 @@ import {
   TOOL_READ_ITEM_DETAIL,
   TOOL_READ_ITEMS,
   TOOL_SELECT_ITEMS,
+  TOOL_SUGGEST_CLEANUP,
   buildToolPolicy,
   toolsForRound,
 } from './aiToolPolicy';
@@ -38,8 +39,13 @@ describe('buildToolPolicy', () => {
     expect(policy.declared).not.toContain(TOOL_LIST_DIRECTORY);
     expect(policy.declared).not.toContain(TOOL_READ_FILE);
     expect(policy.alwaysExecutable).not.toContain(TOOL_READ_FILE);
-    // 只读模块工具仍正常声明与放行
-    expect(policy.declared).toEqual([TOOL_READ_ITEMS, TOOL_READ_ITEM_DETAIL]);
+    // 只读模块工具 + 评估用建议工具正常声明与放行（建议工具不改数据）
+    expect(policy.declared).toEqual([TOOL_READ_ITEMS, TOOL_READ_ITEM_DETAIL, TOOL_SUGGEST_CLEANUP]);
+    expect(policy.alwaysExecutable).toEqual([
+      TOOL_READ_ITEMS,
+      TOOL_READ_ITEM_DETAIL,
+      TOOL_SUGGEST_CLEANUP,
+    ]);
     expect(toolsForRound(policy, policy.declared)).toContain(TOOL_READ_ITEMS);
   });
 
@@ -73,6 +79,7 @@ describe('buildToolPolicy', () => {
     expect(executable).not.toContain(TOOL_LIST_DIRECTORY);
     expect(executable).not.toContain(TOOL_READ_ITEMS);
     expect(executable).not.toContain(TOOL_READ_ITEM_DETAIL);
+    expect(executable).not.toContain(TOOL_SUGGEST_CLEANUP);
   });
 
   it('会改数据的工具只在用户要求动手时声明；且后续轮（未重新声明）不放行', () => {
@@ -84,6 +91,8 @@ describe('buildToolPolicy', () => {
     });
     expect(ask.declared).not.toContain(TOOL_SELECT_ITEMS);
     expect(ask.declared).not.toContain(TOOL_PROPOSE_DELETE);
+    // 评估类提问也能拿到建议工具（只展示可勾选清单，不改数据）
+    expect(ask.declared).toContain(TOOL_SUGGEST_CLEANUP);
 
     const act = buildToolPolicy({
       actions: allActions,
@@ -100,6 +109,8 @@ describe('buildToolPolicy', () => {
     expect(laterRound).not.toContain(TOOL_PROPOSE_DELETE);
     expect(laterRound).not.toContain(TOOL_SELECT_ITEMS);
     expect(laterRound).toContain(TOOL_READ_ITEMS);
+    // 建议工具不改数据：后续轮次仍可放行
+    expect(laterRound).toContain(TOOL_SUGGEST_CLEANUP);
   });
 
   it('模块没登记的能力不会出现在声明或白名单里', () => {

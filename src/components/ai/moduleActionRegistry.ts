@@ -25,6 +25,8 @@ export interface AiDeleteTargetSummary {
   detail?: string;
   /** 删除后不可恢复（回收站这类），界面会单独标注 */
   irreversible?: boolean;
+  /** 当前不可由 AI 操作的原因（系统托管、更新进行中等）；有值时不能进入建议/删除卡片 */
+  blockedReason?: string;
 }
 
 /** 删除执行结果。数字一律由模块给出，**不让模型转述**。 */
@@ -36,6 +38,21 @@ export interface AiDeleteOutcome {
   failures: { name: string; reason: string }[];
   /** 是否需要重启才生效 */
   needsReboot?: boolean;
+}
+
+/** 清理提案的来源：propose_delete（明确要求删除）或 suggest_cleanup（评估后的建议清单） */
+export type AiDeleteProposalSource = 'propose' | 'suggest';
+
+/**
+ * 一次待用户确认的清理提案（临时状态，不落盘）。
+ * 两种工具共用同一份结构：卡片勾选、二次确认、执行、结果展示都走同一条链路。
+ */
+export interface AiDeleteProposal {
+  /** 每次新提案递增，用作卡片 key 重置勾选状态 */
+  key: number;
+  moduleId: string;
+  source: AiDeleteProposalSource;
+  items: AiDeleteTargetSummary[];
 }
 
 /**
@@ -100,29 +117,45 @@ export function useModuleActions(moduleId: string, moduleActions: ModuleActions)
   const actionsRef = useRef(moduleActions);
   actionsRef.current = moduleActions;
 
-  useEffect(
-    () =>
-      registerModuleActions(moduleId, {
-        resolveTargets: (ids) => actionsRef.current.resolveTargets?.(ids) ?? [],
-        selectItems: (ids) => actionsRef.current.selectItems?.(ids),
-        deleteItems: (ids) => {
-          const implementation = actionsRef.current.deleteItems;
-          // 模块没实现删除时明确报错，而不是静默什么都不做
-          if (!implementation) {
-            return Promise.reject(new Error('当前模块未提供删除能力'));
-          }
-          return implementation(ids);
-        },
-        // ⚠️ 只读能力**必须**和上面几个一样走 ref。
-        //
-        // 直接写 `readItems: moduleActions.readItems` 会捕获**注册那一刻**的闭包，
-        // 而注册只在 moduleId 变化时做一次 —— 于是模块里的 scanResult 永远是初始的
-        // null，read_items 对**所有模块**都返回空，渐进式读取等于没实现。
-        // （这就是"代码写了但一直测不出效果"的原因。）
-        readItems: (targetId, offset, limit) =>
-          actionsRef.current.readItems?.(targetId, offset, limit) ?? null,
-        readItemDetail: (itemId) => actionsRef.current.readItemDetail?.(itemId) ?? null,
-      }),
-    [moduleId],
-  );
+  // 只按模块真正提供的回调登记能力：调用方通过 `actions?.deleteItems` 是否存在判断
+  // "这个模块有没有删除能力"，把所有回调都包成 wrapper 会让没实现的模块也被当成有能力。
+  const capabilitySignature = [
+    typeof moduleActions.resolveTargets === 'function',
+    typeof moduleActions.selectItems === 'function',
+    typeof moduleActions.deleteItems === 'function',
+    typeof moduleActions.readItems === 'function',
+    typeof moduleActions.readItemDetail === 'function',
+  ].join(',');
+
+  useEffect(() => {
+    const current = () => actionsRef.current;
+    const registered: ModuleActions = {};
+
+    if (typeof current().resolveTargets === 'function') {
+      registered.resolveTargets = (ids) => current().resolveTargets?.(ids) ?? [];
+    }
+    if (typeof current().selectItems === 'function') {
+      registered.selectItems = (ids) => current().selectItems?.(ids);
+    }
+    if (typeof current().deleteItems === 'function') {
+      registered.deleteItems = (ids) => {
+        const implementation = current().deleteItems;
+        // 模块没实现删除时明确报错，而不是静默什么都不做
+        if (!implementation) {
+          return Promise.reject(new Error('当前模块未提供删除能力'));
+        }
+        return implementation(ids);
+      };
+    }
+    // ⚠️ 下面两个只读能力必须走 ref：注册只在模块 id / 能力变化时做一次，
+    // 直接透传会捕获注册那刻的闭包，模块的 scanResult 会永远是初始的 null。
+    if (typeof current().readItems === 'function') {
+      registered.readItems = (targetId, offset, limit) =>
+        current().readItems?.(targetId, offset, limit) ?? null;
+    }
+    if (typeof current().readItemDetail === 'function') {
+      registered.readItemDetail = (itemId) => current().readItemDetail?.(itemId) ?? null;
+    }
+    return registerModuleActions(moduleId, registered);
+  }, [moduleId, capabilitySignature]);
 }

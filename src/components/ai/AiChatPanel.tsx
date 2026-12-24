@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
-import { AlertCircle, Check, Copy, Droplet, Eraser, FileText, History, Loader2, Minus, Plus, RefreshCw, Send, Square, User, X } from 'lucide-react';
+import { AlertCircle, Check, Copy, Droplet, Eraser, FileText, History, Loader2, Maximize2, Minimize2, Minus, Plus, RefreshCw, Send, Square, User, X } from 'lucide-react';
 import { useTheme } from '../../contexts';
 import { Select } from '../ui/Select';
 import { Slider } from '../ui/Slider';
@@ -18,14 +18,14 @@ import { ConfirmDialog } from '../ConfirmDialog';
 import i18n from '../../i18n';
 import type { AiChatDocument, AiChatMessage } from '../../types/ai';
 import { pickAiAttachments, type AiPickedAttachment } from '../../api/ai';
-import { AiDeleteRequestCard, type AiDeleteRequestItem } from './AiDeleteRequestCard';
+import { AiDeleteRequestCard } from './AiDeleteRequestCard';
 import { AiDeleteResultCard } from './AiDeleteResultCard';
 import { AiMarkIcon } from './AiMarkIcon';
 import { AiReasoningBlock } from './AiReasoningBlock';
 import { AiImagePreview } from './AiImagePreview';
-import type { AiDeleteOutcome } from './moduleActionRegistry';
+import type { AiDeleteOutcome, AiDeleteProposal } from './moduleActionRegistry';
 import { collectImageFiles, compressImage, type AttachedImage } from './imageAttach';
-import { renderMarkdown } from './renderMarkdown';
+import { renderMarkdown } from './markdown';
 import { usePanelSize } from './usePanelSize';
 import { PANEL_OPACITY_MAX, PANEL_OPACITY_MIN, usePanelOpacity } from './usePanelOpacity';
 import { formatSize } from '../../utils/format';
@@ -117,8 +117,12 @@ const ChatMessageBody = memo(function ChatMessageBody({
           <AiReasoningBlock text={reasoningText} thinking={false} />
         ) : null}
         <div
-          className={`min-w-0 max-w-full select-text whitespace-pre-wrap break-words rounded-xl px-2.5 py-1.5 text-sm leading-relaxed ${
-            isUser ? 'bg-[var(--brand-green)] text-white' : 'bg-[var(--ai-bubble-bg)] text-[var(--text-primary)]'
+          /* 助手侧内容由 Markdown 渲染器自行控制换行（表格/段落的空白不能被 pre-wrap 撑乱）；
+              用户手打的纯文本保留原换行。 */
+          className={`min-w-0 max-w-full select-text break-words rounded-xl px-2.5 py-1.5 text-sm leading-relaxed ${
+            isUser
+              ? 'whitespace-pre-wrap bg-[var(--brand-green)] text-white'
+              : 'bg-[var(--ai-bubble-bg)] text-[var(--text-primary)]'
           }`}
         >
           {/* 用户发的图片：缩略图在上、文字在下，点击放大。
@@ -171,13 +175,14 @@ interface AiChatPanelProps {
   streamingReasoning: string;
   /** 已落定回答的思考过程快照（messageId → 思考内容；只在内存，不落盘） */
   reasoningByMessage: Record<string, string>;
-  /** 待确认的删除提案；非空时在消息列表下方显示确认卡片 */
-  pendingDelete: AiDeleteRequestItem[] | null;
+  /** 待确认的清理提案（propose_delete 或 suggest_cleanup 共用）；非空时在消息列表下方显示卡片 */
+  pendingDelete: AiDeleteProposal | null;
   /** 最近一次删除结果 */
   deleteResult: AiDeleteOutcome | null;
-  /** 删除执行中：两个按钮都会禁用并转圈 */
+  /** 删除执行中：按钮都会禁用并转圈 */
   isDeleting: boolean;
-  onConfirmDelete: () => void;
+  /** 二次确认通过后真正执行删除（ids 为用户最终勾选的子集） */
+  onConfirmDelete: (selectedIds: string[]) => void;
   onCancelDelete: () => void;
   /** 重试某条用户消息（网络或接口出错时用）：组件只上报序号，截断与重发由上层决定 */
   onRetry: (index: number) => void;
@@ -256,6 +261,15 @@ export function AiChatPanel({
   const listRef = useRef<HTMLDivElement>(null);
   /** 输入框节点：高度要跟着内容长，所以需要拿到它量 scrollHeight */
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  /**
+   * 卡片勾选后、等待二次确认的 id 子集；非 null 时弹出 ConfirmDialog。
+   * 真正执行删除必须经过这一步，避免卡片上的「确认」一点就直接删。
+   */
+  const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
+  // 提案被取消 / 被新提案替换 / 切模块清空时，同步关掉残留的二次确认弹窗
+  useEffect(() => {
+    setConfirmDeleteIds(null);
+  }, [pendingDelete]);
 
   /**
    * 输入框随内容长高。
@@ -441,7 +455,7 @@ export function AiChatPanel({
         : 'var(--brand-green)';
 
   // 尺寸可拖拽调整并持久化；未调整时用 CSS 里的 em + 视口计算值
-  const { sizeStyle, hasCustomSize, startResize, resetSize } = usePanelSize();
+  const { sizeStyle, hasCustomSize, isMaximized, startResize, toggleMaximize, resetSize } = usePanelSize();
   const { glass } = useTheme();
   // 面板背景不透明度：只在液态玻璃外观下可见可调；未自定义时跟随主题默认
   const {
@@ -485,19 +499,19 @@ export function AiChatPanel({
       className="ai-panel fixed right-5 bottom-5 z-40 flex w-[min(28em,calc(100vw_-_2.5em))] max-h-[min(38em,calc(100vh_-_8em))] min-h-[22em] flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elevated)] shadow-lg select-text"
     >
       {/* 左上角拖拽手柄：面板固定在右下角，所以「左上角」才是符合直觉的缩放角。
-          双击恢复默认尺寸（回到跟随字号与窗口的自适应状态）。 */}
-      <div
-        onPointerDown={startResize}
-        onDoubleClick={resetSize}
-        title={hasCustomSize ? t('resizeHintCustom') : t('resizeHint')}
-        className="group absolute left-0 top-0 z-10 h-5 w-5 cursor-nwse-resize"
-      >
-        {/* 极简的缩放标记：一个角括号，不抢视觉但能让人知道这里可以拖。
-            颜色走品牌绿而不是 --text-muted —— 后者是深灰，在浅色面板上看着像一块黑斑，
-            跟整个面板的绿色调也不搭。悬停时加深，暗示"这里能拖"。
-            （侧边栏那个拖拽手柄同样用品牌绿，保持一致。） */}
-        <div className="pointer-events-none absolute left-1 top-1 h-2.5 w-2.5 border-l border-t border-[var(--brand-green)] opacity-40 transition-opacity group-hover:opacity-90" />
-      </div>
+          双击恢复默认尺寸（回到跟随字号与窗口的自适应状态）；展开态不需要拖拽。 */}
+      {!isMaximized ? (
+        <div
+          onPointerDown={startResize}
+          onDoubleClick={resetSize}
+          title={hasCustomSize ? t('resizeHintCustom') : t('resizeHint')}
+          className="group absolute left-0 top-0 z-10 h-8 w-8 cursor-nwse-resize"
+        >
+          {/* 极简的缩放标记：一个角括号，不抢视觉但能让人知道这里可以拖。
+              热区比角标大一圈，方便鼠标命中。颜色走品牌绿。 */}
+          <div className="pointer-events-none absolute left-1.5 top-1.5 h-3 w-3 border-l border-t border-[var(--brand-green)] opacity-40 transition-opacity group-hover:opacity-90" />
+        </div>
+      ) : null}
 
       {/* ⚠️ 这里**不能**挂 glass-block：「去边框去底色」是给"卡片里的子区块"用的，
           挂到浮层的头部上就等于让头部完全透明，背后的模块内容会清晰透上来（看着像一块幽灵）。
@@ -528,6 +542,15 @@ export function AiChatPanel({
             />
           </label>
         ) : null}
+        <button
+          type="button"
+          onClick={toggleMaximize}
+          title={isMaximized ? t('restore') : t('expand')}
+          aria-label={isMaximized ? t('restore') : t('expand')}
+          className="shrink-0 rounded-lg p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          {isMaximized ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+        </button>
         <button
           type="button"
           onClick={onClear}
@@ -657,7 +680,7 @@ export function AiChatPanel({
               {streamingText ? (
                 /* 流式过程中的气泡必须与落定后的**同一个底色**：
                    否则回答结束的一瞬间气泡会变一次色，很跳。 */
-                <div className="min-w-0 max-w-full select-text whitespace-pre-wrap break-words rounded-xl bg-[var(--ai-bubble-bg)] px-2.5 py-1.5 text-sm leading-relaxed text-[var(--text-primary)]">
+                <div className="min-w-0 max-w-full select-text break-words rounded-xl bg-[var(--ai-bubble-bg)] px-2.5 py-1.5 text-sm leading-relaxed text-[var(--text-primary)]">
                   {renderMarkdown(streamingText)}
                   {/* 光标：暗示还在继续输出 */}
                   <span className="ml-0.5 inline-block h-3 w-1 translate-y-0.5 animate-pulse bg-[var(--brand-green)]" />
@@ -673,19 +696,30 @@ export function AiChatPanel({
         ) : null}
       </div>
 
-      {/* 删除提案：**不执行、只确认**。AI 只能提案，执行权在用户手里。 */}
-      {pendingDelete && pendingDelete.length > 0 ? (
+      {/* 清理提案（删除请求 / 评估建议共用）：**不执行、只确认**。
+          卡片里勾选后点确认，还要经过下面的二次确认弹窗才会真正删除。 */}
+      {pendingDelete && pendingDelete.items.length > 0 ? (
         <div className="shrink-0 px-3 pb-2">
           <AiDeleteRequestCard
-            title={t('delete.title')}
-            items={pendingDelete}
-            totalLabel={t('delete.total', { count: pendingDelete.length })}
+            key={pendingDelete.key}
+            title={
+              pendingDelete.source === 'suggest'
+                ? t('delete.suggestTitle')
+                : t('delete.title')
+            }
+            items={pendingDelete.items}
+            totalLabel={(selectedCount, totalCount) =>
+              t('delete.total', { selected: selectedCount, total: totalCount })
+            }
+            selectAllLabel={t('delete.selectAll')}
+            deselectAllLabel={t('delete.deselectAll')}
             warning={t('delete.warning')}
+            disabledReason={isSending ? t('delete.waitGeneration') : undefined}
             irreversibleLabel={t('delete.irreversible')}
             confirmLabel={t('delete.confirm')}
             cancelLabel={t('delete.cancel')}
             busy={isDeleting}
-            onConfirm={onConfirmDelete}
+            onConfirm={setConfirmDeleteIds}
             onCancel={onCancelDelete}
           />
         </div>
@@ -913,6 +947,24 @@ export function AiChatPanel({
         </div>
       </div>
     </motion.div>
+      {/* 删除前二次确认：卡片勾选只是选择范围，真正执行前必须再确认一次 */}
+      <ConfirmDialog
+        isOpen={confirmDeleteIds !== null}
+        title={t('delete.confirmTitle')}
+        description={t('delete.confirmDesc', { count: confirmDeleteIds?.length ?? 0 })}
+        warning={t('delete.warning')}
+        confirmText={t('delete.confirm')}
+        cancelText={t('delete.cancel')}
+        isDanger
+        isConfirming={isDeleting}
+        onConfirm={() => {
+          if (!confirmDeleteIds || confirmDeleteIds.length === 0) return;
+          const selected = confirmDeleteIds;
+          setConfirmDeleteIds(null);
+          onConfirmDelete(selected);
+        }}
+        onCancel={() => setConfirmDeleteIds(null)}
+      />
       {/* 清空对话的二次确认：清空的是该模块**所有日期**的历史，不能点一下就执行 */}
       <ConfirmDialog
         isOpen={isClearConfirmOpen}

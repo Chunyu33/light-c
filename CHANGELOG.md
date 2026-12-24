@@ -11,6 +11,7 @@ Older release notes live on the [GitHub Releases page](https://github.com/evanla
 - Locked update files are skipped during cleanup instead of being scheduled for deletion on reboot.
 - Log cleanup now includes archived component installation log packages while keeping the active component log.
 - Directory Analyzer can now analyze any folder you choose and shows the scanned folder in the results; the deep scan toggle uses the same switch style as junk cleanup, and custom-folder results are view-only.
+- The AI assistant panel can be dragged to resize and expanded/restored in one click; answers now render Markdown tables, nested lists and links, and when assessing what can be cleaned you can tick suggestions in the panel and clean them after a second confirmation, with a record kept if you cancel; context-menu entries, registry redundancy and shell icons can now also be reviewed for cleanup by the assistant.
 
 ## v2.20.1
 

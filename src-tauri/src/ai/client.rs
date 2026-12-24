@@ -13,7 +13,7 @@ use super::stream_cancel::{CancelToken, STREAM_CANCELLED_MESSAGE};
 use super::tools::{
     anthropic_tools, extract_inline_tool_calls, has_inline_tool_markup, openai_tools,
     parse_tool_calls, AiToolCall, TOOL_LIST_DIRECTORY, TOOL_READ_FILE, TOOL_READ_ITEM_DETAIL,
-    TOOL_READ_ITEMS,
+    TOOL_READ_ITEMS, TOOL_SUGGEST_CLEANUP,
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -652,16 +652,18 @@ async fn send_with_reasoning_fallback(
 /// 不声明任何工具，模型于是改用文本 / DSML 标记表达读取意图。
 /// 一刀切挡住的话，那条回复就变成"正文空 + 无工具" → 前端报
 /// 「服务端没有返回任何内容」（实测踩过）。
-/// ⚠️ **会改数据的工具仍然必须在本轮声明里**，这条底线不动。
+/// ⚠️ **会改数据的工具仍然必须在本轮声明里**，这条底线不动；`suggest_cleanup` 只展示
+/// 建议清单、不改任何数据，因此按只读工具放行。
 /// ⚠️ 文件工具也列在这里，但**是否真的允许读受用户开关控制**：
 /// 开关与执行白名单在前端 `aiToolPolicy.ts`，后端命令还会再查一次 `allow_file_read`；
 /// 这里放行只是避免后续轮次的 DSML 读取意图被后端提前剔除。命令拒绝时前端会收到
 /// `disabled` 并作为工具结果告诉模型，不会读到任何内容。
-const READ_ONLY_TOOL_NAMES: [&str; 4] = [
+const READ_ONLY_TOOL_NAMES: [&str; 5] = [
     TOOL_READ_ITEMS,
     TOOL_READ_ITEM_DETAIL,
     TOOL_LIST_DIRECTORY,
     TOOL_READ_FILE,
+    TOOL_SUGGEST_CLEANUP,
 ];
 
 /// 收尾：正文兜底解析 + 只保留本次声明过的工具（只读工具恒放行）。

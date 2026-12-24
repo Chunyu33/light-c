@@ -8,6 +8,7 @@
 // 模块数据工具由模块自己提供 id / 读取能力；本机文件工具由命令层只读执行：
 //   select_items(ids)     —— P3a：改勾选态，无风险
 //   propose_delete(ids)   —— P3b：申请删除，必须由用户确认后才执行
+//   suggest_cleanup(ids)  —— 评估建议：列出可勾选的清理建议，不改数据、不删除
 //   read_items / read_item_detail —— 模块登记的只读查询
 //   list_directory / read_file    —— 本机文件只读（受 allow_file_read 开关控制）
 //
@@ -33,6 +34,8 @@ pub struct AiToolCall {
 /// 允许使用的工具名。由前端按「该模块登记了哪些动作」决定传哪些。
 pub const TOOL_SELECT_ITEMS: &str = "select_items";
 pub const TOOL_PROPOSE_DELETE: &str = "propose_delete";
+/// 评估类建议：只生成可勾选的建议清单（不删除、不改勾选）
+pub const TOOL_SUGGEST_CLEANUP: &str = "suggest_cleanup";
 pub const TOOL_READ_ITEMS: &str = "read_items";
 pub const TOOL_READ_ITEM_DETAIL: &str = "read_item_detail";
 /// 本机文件系统只读工具：只在用户开启「允许 AI 读取本机文件」时才会被声明和执行
@@ -43,9 +46,10 @@ pub const TOOL_READ_FILE: &str = "read_file";
 ///
 /// 流式原生 tool_calls 解析、文本兜底解析都从这里判断，避免新增工具时漏改某一处
 /// （漏改流式白名单会让原生工具调用被静默丢掉 → 最终报「没有返回任何内容」）。
-pub const KNOWN_TOOL_NAMES: [&str; 6] = [
+pub const KNOWN_TOOL_NAMES: [&str; 7] = [
     TOOL_SELECT_ITEMS,
     TOOL_PROPOSE_DELETE,
+    TOOL_SUGGEST_CLEANUP,
     TOOL_READ_ITEMS,
     TOOL_READ_ITEM_DETAIL,
     TOOL_LIST_DIRECTORY,
@@ -87,6 +91,25 @@ fn tool_spec(name: &str) -> Option<(&'static str, Value)> {
                         "type": "array",
                         "items": { "type": "string" },
                         "description": "要删除的项 id；必须是摘要里给出的 [id: xxx] 中的 xxx"
+                    }
+                },
+                "required": ["ids"]
+            }),
+        )),
+        TOOL_SUGGEST_CLEANUP => Some((
+            "在回答\"能不能删 / 哪些能删 / 有什么可以清理\"这类评估问题时，\
+             把你判断**可以安全清理**的项整理成可勾选的清理建议给用户。\
+             ⚠️ 本工具不会删除任何东西、也不会替用户勾选：只是展示建议清单，\
+             用户会在界面上自行勾选并确认，之后才会执行。\
+             ⚠️ 只在当前模块确实提供删除能力、且你建议清理某些项时调用；\
+             拿不准、有风险或标注了不可操作的项不要放进来。",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "ids": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "建议清理的项 id；必须是摘要里给出的 [id: xxx] 中的 xxx"
                     }
                 },
                 "required": ["ids"]
@@ -275,6 +298,32 @@ pub fn extract_ids(arguments: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggest_cleanup_is_known_and_has_schema() {
+        assert!(is_known_tool(TOOL_SUGGEST_CLEANUP));
+        assert!(tool_spec(TOOL_SUGGEST_CLEANUP).is_some());
+        let value = serde_json::json!({
+            "choices": [{
+                "message": {
+                    "tool_calls": [{
+                        "id": "call_suggest",
+                        "function": {
+                            "name": "suggest_cleanup",
+                            "arguments": "{\"ids\":[\"WindowsUpdate\",\"DeliveryOptimization\"]}"
+                        }
+                    }]
+                }
+            }]
+        });
+        let calls = parse_tool_calls(AiProtocol::OpenAi, &value);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, TOOL_SUGGEST_CLEANUP);
+        assert_eq!(
+            extract_ids(&calls[0].arguments),
+            vec!["WindowsUpdate".to_string(), "DeliveryOptimization".to_string()]
+        );
+    }
 
     #[test]
     fn openai_tool_calls_parse_arguments_from_string() {
@@ -721,7 +770,7 @@ fn canonical_argument(tool: &str, raw_name: &str) -> Option<&'static str> {
                 None
             }
         }
-        TOOL_SELECT_ITEMS | TOOL_PROPOSE_DELETE => {
+        TOOL_SELECT_ITEMS | TOOL_PROPOSE_DELETE | TOOL_SUGGEST_CLEANUP => {
             if matches!(name.as_str(), "ids" | "id" | "items" | "targets") {
                 Some("ids")
             } else {

@@ -1,28 +1,37 @@
 // ============================================================================
-// AI 面板尺寸：可拖拽调整 + 持久化
+// AI 面板尺寸：可拖拽调整、一键展开/还原、持久化
 //
-// 两个容易忽略的点：
-//
-// 1. **内联样式会压过 CSS 里的 max-* 上限**。面板默认用 em + vw/vh 计算尺寸，
-//    一旦用户在拖拽时写入内联 px，CSS 那层"随窗口缩小"的保护就失效了 ——
-//    所以夹紧必须在这里自己做，而且窗口尺寸变化时也要重算。
-// 2. **拖拽要钳制在合理区间**：太小看不清、太大盖住模块主页面（正是不想要的）。
+// 注意事项：
+// 1. 面板的默认尺寸由 CSS（em + 视口计算）给出；一旦写入内联 px，CSS 的
+//    max-height / min-height 仍会继续约束内联值 —— 所以自定义尺寸/展开时
+//    必须同时把 max-* 放开，由这里的 JS 夹紧负责"不超出视口"。
+// 2. 夹紧区间：最小 320×320；最大为视口四周各留 20px（与面板 right-5/bottom-5 对齐）。
+// 3. 展开状态是临时的（不落盘），避免下次打开面板直接盖住整个模块页面。
 // ============================================================================
 
-import { useCallback, useEffect, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 
 const STORAGE_KEY = 'c-cleanup-ai-panel-size';
 
-/** 拖拽下限：再小就没法读对话了。 */
-const MIN_WIDTH = 320;
-/* 拖拽下限。原来 240px：头部 40 + 输入区 ~70 之后只剩 ~130 给消息，
-   一进来就是"挤"的观感，所以抬到 320。 */
-const MIN_HEIGHT = 320;
-/** 与视口之间至少留出的边距（右侧 20px + 左侧留白）。 */
-const VIEWPORT_MARGIN_X = 48;
-const VIEWPORT_MARGIN_Y = 120;
+export const PANEL_MIN_WIDTH = 320;
+/* 拖拽下限：头部 40 + 输入区 ~70 之后还要留出可读消息区。 */
+export const PANEL_MIN_HEIGHT = 320;
+/** 面板距视口边缘的间距（对应 CSS right-5 / bottom-5 = 20px）。 */
+export const PANEL_VIEWPORT_GAP = 20;
 
 export interface AiPanelSize {
+  width: number;
+  height: number;
+}
+
+interface ViewportSize {
   width: number;
   height: number;
 }
@@ -37,48 +46,82 @@ function readStoredSize(): AiPanelSize | null {
     if (!Number.isFinite(parsed.width) || !Number.isFinite(parsed.height)) return null;
     return { width: parsed.width, height: parsed.height };
   } catch {
-    // 存储损坏就当没存过，不能让设置读不出就崩溃
+    // 存储损坏就当没存过，不能让面板打不开
     return null;
   }
 }
 
-/** 把尺寸夹到"当前视口允许的最大值"之间。窗口变小后必须重新夹。 */
-function clampToViewport(size: AiPanelSize): AiPanelSize {
-  const maxWidth = Math.max(MIN_WIDTH, window.innerWidth - VIEWPORT_MARGIN_X);
-  const maxHeight = Math.max(MIN_HEIGHT, window.innerHeight - VIEWPORT_MARGIN_Y);
+/** 把尺寸夹到「当前视口允许的范围」内（导出给单测）。 */
+export function clampPanelSize(
+  size: AiPanelSize,
+  viewportWidth: number,
+  viewportHeight: number,
+): AiPanelSize {
+  const maxWidth = Math.max(PANEL_MIN_WIDTH, viewportWidth - PANEL_VIEWPORT_GAP * 2);
+  const maxHeight = Math.max(PANEL_MIN_HEIGHT, viewportHeight - PANEL_VIEWPORT_GAP * 2);
   return {
-    width: Math.min(Math.max(size.width, MIN_WIDTH), maxWidth),
-    height: Math.min(Math.max(size.height, MIN_HEIGHT), maxHeight),
+    width: Math.min(Math.max(size.width, PANEL_MIN_WIDTH), maxWidth),
+    height: Math.min(Math.max(size.height, PANEL_MIN_HEIGHT), maxHeight),
   };
 }
 
+/** 展开态尺寸：铺满可用视口，四周仍留 PANEL_VIEWPORT_GAP。 */
+export function maximizedPanelSize(viewportWidth: number, viewportHeight: number): AiPanelSize {
+  return clampPanelSize(
+    { width: Number.MAX_SAFE_INTEGER, height: Number.MAX_SAFE_INTEGER },
+    viewportWidth,
+    viewportHeight,
+  );
+}
+
 export interface UsePanelSizeResult {
-  /** 铺到面板上的内联尺寸；用默认尺寸时宽度交给 CSS（em 计算，跟随字号设置） */
+  /** 铺到面板上的内联尺寸；默认状态返回空对象，尺寸交给 CSS（em，跟随字号设置） */
   sizeStyle: CSSProperties;
   hasCustomSize: boolean;
+  isMaximized: boolean;
   startResize: (event: ReactPointerEvent<HTMLElement>) => void;
+  toggleMaximize: () => void;
   resetSize: () => void;
 }
 
+/** 内联尺寸必须同时解除 CSS 的最大/最小约束，否则拖拽超过 CSS 上限会失效 */
+function buildSizedStyle(size: AiPanelSize): CSSProperties {
+  return {
+    width: size.width,
+    height: size.height,
+    minWidth: 0,
+    minHeight: 0,
+    maxWidth: 'none',
+    maxHeight: 'none',
+  };
+}
+
 export function usePanelSize(): UsePanelSizeResult {
+  const [viewport, setViewport] = useState<ViewportSize>(() => ({
+    width: typeof window === 'undefined' ? 1280 : window.innerWidth,
+    height: typeof window === 'undefined' ? 800 : window.innerHeight,
+  }));
   const [size, setSize] = useState<AiPanelSize | null>(() => {
     const stored = readStoredSize();
-    return stored ? clampToViewport(stored) : null;
+    return stored ? clampPanelSize(stored, window.innerWidth, window.innerHeight) : null;
   });
+  const [isMaximized, setIsMaximized] = useState(false);
 
-  // 视口变化时重新夹紧：否则用户拖大过、之后窗口缩小，面板会顶出屏幕。
+  // 窗口缩放时同步视口并重新夹紧已保存尺寸；展开态按新视口重算即可
   useEffect(() => {
-    if (!size) return;
-    const handleResize = () => setSize((previous) => (previous ? clampToViewport(previous) : previous));
+    const handleResize = () => {
+      const width = window.innerWidth;
+      const height = window.innerHeight;
+      setViewport({ width, height });
+      setSize((previous) => (previous ? clampPanelSize(previous, width, height) : previous));
+    };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-    // 依赖里用 size 的引用会让每次拖拽都重挂监听，这里只需要"存在自定义尺寸"这个事实
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size !== null]);
+  }, []);
 
   const startResize = useCallback((event: ReactPointerEvent<HTMLElement>) => {
-    // 面板固定在右下角，所以拖拽发生在左上角手柄：
-    // 指针向左/上移动 = 面板变大，取反即可。
+    if (isMaximized) return;
+    // 面板固定在右下角，拖拽发生在左上角手柄：指针向左/上移动 = 面板变大，取反即可。
     const panel = event.currentTarget.parentElement as HTMLElement | null;
     if (!panel) return;
     const rect = panel.getBoundingClientRect();
@@ -90,20 +133,23 @@ export function usePanelSize(): UsePanelSizeResult {
     const handle = event.currentTarget;
     handle.setPointerCapture(event.pointerId);
 
-    // 用 ref 记住最新尺寸：松手时直接读它落盘。
-    // 不能把写 localStorage 放进 setSize 的 updater 里 —— 那是纯函数，
-    // StrictMode 下会被调用两次，写盘就成了副作用。
+    // 用局部变量记住最新尺寸：松手时直接读它落盘。
+    // 不把 localStorage 写进 setState updater（纯函数在 StrictMode 下会执行两次）。
     let latest = initial;
 
     const handleMove = (moveEvent: PointerEvent) => {
-      latest = clampToViewport({
-        width: initial.width + (startX - moveEvent.clientX),
-        height: initial.height + (startY - moveEvent.clientY),
-      });
+      latest = clampPanelSize(
+        {
+          width: initial.width + (startX - moveEvent.clientX),
+          height: initial.height + (startY - moveEvent.clientY),
+        },
+        window.innerWidth,
+        window.innerHeight,
+      );
       setSize(latest);
     };
     const handleUp = () => {
-      // 指针被系统收走时（pointercancel）捕获可能已经没了，直接 release 会抛
+      // 指针被系统收走时捕获可能已经没了，直接 release 会抛
       if (handle.hasPointerCapture(event.pointerId)) {
         handle.releasePointerCapture(event.pointerId);
       }
@@ -116,20 +162,33 @@ export function usePanelSize(): UsePanelSizeResult {
 
     handle.addEventListener('pointermove', handleMove);
     handle.addEventListener('pointerup', handleUp);
-    // 指针被系统抢走（触屏手势、失焦、被弹窗打断）时只会来 pointercancel：
-    // 不接它，move 监听就会留在手柄上，下次拖拽会叠一份旧的。
+    // 触屏手势、失焦、被弹窗打断时只会来 pointercancel，不接它监听会残留
     handle.addEventListener('pointercancel', handleUp);
+  }, [isMaximized]);
+
+  const toggleMaximize = useCallback(() => {
+    setIsMaximized((previous) => !previous);
   }, []);
 
   const resetSize = useCallback(() => {
     localStorage.removeItem(STORAGE_KEY);
     setSize(null);
+    setIsMaximized(false);
   }, []);
 
+  const sizeStyle = useMemo<CSSProperties>(() => {
+    if (isMaximized) {
+      return buildSizedStyle(maximizedPanelSize(viewport.width, viewport.height));
+    }
+    return size ? buildSizedStyle(size) : {};
+  }, [isMaximized, size, viewport.height, viewport.width]);
+
   return {
-    sizeStyle: size ? { width: size.width, height: size.height } : {},
+    sizeStyle,
     hasCustomSize: size !== null,
+    isMaximized,
     startResize,
+    toggleMaximize,
     resetSize,
   };
 }

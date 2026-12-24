@@ -59,6 +59,24 @@ function targetOf(entry: ShellIconInfo): ShellIconTarget {
   return { clsid: entry.clsid, hive: entry.hive, registryView: entry.registryView, entryKind: entry.entryKind as ShellIconTarget['entryKind'] };
 }
 
+/** AI 目标 id：包含挂载类型 / Hive / 视图 / CLSID，和行 key 同源，保证同 CLSID 不同挂载点不会冲突。 */
+function shellIconEntryId(entry: ShellIconInfo): string {
+  return `${entry.entryKind}:${entry.hive}:${entry.registryView}:${entry.clsid}`;
+}
+
+/**
+ * 当前为什么不能由 AI 移除该入口：
+ * 系统保护 / 无法确认应用的节点不能动；已锁定项只能解锁或恢复；HKLM 且非管理员会写失败。
+ */
+function getShellIconBlockedReason(entry: ShellIconInfo, isAdmin: boolean | null): string | undefined {
+  if (entry.isSystemProtected || entry.riskLevel === 'protected' || entry.riskLevel === 'unknown') {
+    return '系统保护或无法确认的入口，不允许清理';
+  }
+  if (entry.isLocked || entry.riskLevel === 'locked') return '已移除或锁定，只能解锁或恢复';
+  if (entry.hive.toUpperCase() === 'HKLM' && isAdmin === false) return '需要管理员权限';
+  return undefined;
+}
+
 function ShellIconRow({
   entry,
   busy,
@@ -167,7 +185,7 @@ export function ShellIconModule({ isPageActive = true }: ModuleRenderProps) {
   const isAdmin = useAdminPrivilege();
   const { showToast } = useToast();
   const [entries, setEntries] = useState<ShellIconInfo[] | null>(null);
-  // 接入 AI 助手（只读）：只给摘要，不提供操作动作。
+  // 接入 AI 助手：可读 + 可按条目移除（移除前后端自动备份，复用 remove_shell_icon）。
   useAiModuleBridge('shell-icons', {
     // 只读读取：让助手能"往下看"到底有哪些条目（一次一页，由模型决定要不要继续）。
     readItems: (_targetId, offset, limit) => {
@@ -214,6 +232,21 @@ export function ShellIconModule({ isPageActive = true }: ModuleRenderProps) {
         names ? `包括：${names}${entries.length > 8 ? ' 等' : ''}。` : '',
       ].filter(Boolean).join('');
     },
+    // 可操作项 = 扫描到的全部入口；受保护/无法识别/已锁定/当前无权限的项会带不可操作原因。
+    targets: () =>
+      (entries ?? []).map((entry) => ({
+        id: shellIconEntryId(entry),
+        label: entry.name,
+        detail: [
+          entry.applicationName ? `关联应用：${entry.applicationName}` : '',
+          entry.entryKind === 'navigationPane' ? '导航窗格' : '此电脑',
+          entry.hive,
+          entry.riskReason,
+        ].filter(Boolean).join(' · '),
+        actionBlockedReason: getShellIconBlockedReason(entry, isAdmin),
+      })),
+    // 外壳图标没有勾选模型，AI 只支持「移除」；等待用户勾选并二次确认后才执行。
+    onDelete: (ids) => deleteShellIconsByIds(ids),
   });
 
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
@@ -231,6 +264,50 @@ export function ShellIconModule({ isPageActive = true }: ModuleRenderProps) {
       updateModuleState('shellIcons', { status: 'error', error: String(error) });
     }
   }, [updateModuleState]);
+
+  /**
+   * 按 id 子集移除外壳入口：逐个调用现有 remove_shell_icon(mode=1)，
+   * 后端会重新校验目标并自动备份；失败逐项收集，成功数以后端返回为准。
+   */
+  const deleteShellIconsByIds = useCallback(async (ids: string[]) => {
+    const byId = new Map((entries ?? []).map((entry) => [shellIconEntryId(entry), entry]));
+    const targetEntries = ids
+      .map((id) => byId.get(id))
+      .filter((entry): entry is ShellIconInfo => Boolean(entry));
+    const failures: { name: string; reason: string }[] = [];
+    const actionable: ShellIconInfo[] = [];
+    for (const entry of targetEntries) {
+      const blocked = getShellIconBlockedReason(entry, isAdmin);
+      if (blocked) failures.push({ name: entry.name, reason: blocked });
+      else actionable.push(entry);
+    }
+    if (actionable.length === 0) {
+      return {
+        deletedCount: 0,
+        failures: failures.length > 0
+          ? failures
+          : [{ name: '', reason: '目标已不存在或当前不可处理，请重新扫描' }],
+      };
+    }
+
+    setBusyTarget('ai-cleanup');
+    let deletedCount = 0;
+    try {
+      for (const entry of actionable) {
+        try {
+          const result = await removeShellIcon(targetOf(entry), 1);
+          if (result.success) deletedCount += 1;
+          else failures.push({ name: entry.name, reason: result.message || '移除失败' });
+        } catch (error) {
+          failures.push({ name: entry.name, reason: String(error) });
+        }
+      }
+    } finally {
+      setBusyTarget(null);
+    }
+    if (deletedCount > 0) await scan();
+    return { deletedCount, failures };
+  }, [entries, isAdmin, scan]);
 
   useEffect(() => {
     if (oneClickScanTrigger > 0 && oneClickScanTrigger !== lastScanTrigger.current) {

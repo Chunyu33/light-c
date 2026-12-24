@@ -28,6 +28,7 @@ import { openSearchUrl } from '../../utils/searchEngine';
 import { formatSize } from '../../utils/format';
 import { useAiModuleBridge } from '../ai/useAiModuleBridge';
 import { AiAskButton } from '../ai/AiAskButton';
+import type { AiDeleteOutcome } from '../ai/moduleActionRegistry';
 import type { ModuleRenderProps } from './moduleProps';
 
 function findScrollParent(element: HTMLElement): HTMLElement | null {
@@ -295,10 +296,50 @@ export function DriverCleanupModule({ isPageActive = true }: ModuleRenderProps) 
         .map((item) => ({
           id: item.published_name,
           label: item.original_name || item.published_name,
-          detail: `${item.provider_name || '未知厂商'} · ${item.reason}`,
+          detail: [
+            item.total_size > 0 ? formatSize(item.total_size) : '',
+            item.provider_name || '未知厂商',
+            item.reason,
+          ].filter(Boolean).join(' · '),
         })),
-    // 删除动作等工具调用接上后再补：它必须调用模块原有的 deleteOldDrivers，
-    // 好让"校验 → 全部备份 → 删除 → 复核"整套流程继续生效。
+    // AI 要求勾选：只接受当前扫描里可安全处理的驱动包，复用模块自身选中状态
+    onSelect: (ids) => {
+      const selectable = new Set(
+        (scanResult?.packages ?? [])
+          .filter((item) => item.actionable)
+          .map((item) => item.published_name),
+      );
+      const names = ids.filter((id) => selectable.has(id));
+      if (names.length === 0) return;
+      setSelectedNames((current) => new Set([...current, ...names]));
+    },
+    // 删除必须走模块原有入口 deleteOldDrivers（校验 → 备份 → 删除 → 复核），
+    // 与 UI 确认删除共用 deleteDriversByNames，AI 路径不复制任何删除逻辑。
+    onDelete: async (ids): Promise<AiDeleteOutcome> => {
+      const actionable = new Map(
+        (scanResult?.packages ?? [])
+          .filter((item) => item.actionable)
+          .map((item) => [item.published_name, item]),
+      );
+      const names = ids.filter((id) => actionable.has(id));
+      if (names.length === 0) {
+        return {
+          deletedCount: 0,
+          failures: [{ name: '', reason: '目标已不存在或当前不可处理，请重新扫描' }],
+        };
+      }
+      const result = await deleteDriversByNames(names);
+      return {
+        deletedCount: result.success_count,
+        failures: result.details
+          .filter((detail) => !detail.success)
+          .map((detail) => ({
+            name: actionable.get(detail.published_name)?.original_name || detail.published_name,
+            reason: detail.error_message || '删除失败',
+          })),
+        needsReboot: result.needs_reboot,
+      };
+    },
   });
 
   const visiblePackages = useMemo(
@@ -411,12 +452,23 @@ export function DriverCleanupModule({ isPageActive = true }: ModuleRenderProps) 
     }
   }, [showToast]);
 
+  /**
+   * 按 published_name 列表执行旧驱动删除并刷新扫描结果。
+   * 模块 UI 确认删除与 AI 二次确认后的删除共用这一份实现，
+   * 保证"后端校验 → 全部备份 → 删除 → 复核"整套流程始终生效。
+   */
+  const deleteDriversByNames = useCallback(async (names: string[]) => {
+    const result = await deleteOldDrivers(names);
+    await loadDrivers();
+    return result;
+  }, [loadDrivers]);
+
   const handleDelete = useCallback(async () => {
     setShowConfirm(false);
     setDeleting(true);
     try {
       const names = Array.from(selectedNames);
-      const result = await deleteOldDrivers(names);
+      const result = await deleteDriversByNames(names);
       const failureMessages = result.details
         .filter((detail) => !detail.success && detail.error_message)
         .map((detail) => `${detail.published_name}: ${detail.error_message}`)
@@ -433,14 +485,12 @@ export function DriverCleanupModule({ isPageActive = true }: ModuleRenderProps) 
       if (result.needs_reboot) {
         showToast({ title: moduleT('driverCleanup.restart'), description: moduleT('driverCleanup.restartDesc'), type: 'info' });
       }
-      setSelectedNames(new Set());
-      await loadDrivers();
     } catch (error) {
       showToast({ title: moduleT('driverCleanup.failed'), description: String(error), type: 'error' });
     } finally {
       setDeleting(false);
     }
-  }, [loadDrivers, selectedNames, showToast]);
+  }, [deleteDriversByNames, selectedNames, showToast]);
 
   const handleRestore = useCallback(async () => {
     setShowRestoreConfirm(false);

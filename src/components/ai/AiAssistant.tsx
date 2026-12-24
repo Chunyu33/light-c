@@ -49,6 +49,7 @@ import { formatFileToolError, formatDirectoryListing, formatReadFileResult } fro
 import {
   TOOL_LIST_DIRECTORY,
   TOOL_READ_FILE,
+  TOOL_SUGGEST_CLEANUP,
   buildToolPolicy,
   toolsForRound,
 } from './aiToolPolicy';
@@ -69,7 +70,7 @@ import {
 } from './aiHistory';
 import { getModuleDataSummary } from './moduleDataRegistry';
 import { getModuleActions } from './moduleActionRegistry';
-import type { AiDeleteOutcome, AiDeleteTargetSummary } from './moduleActionRegistry';
+import type { AiDeleteOutcome, AiDeleteProposal } from './moduleActionRegistry';
 import { formatReadPage } from './useAiModuleBridge';
 import { clearAiAsk, useAiAskRequest } from './aiAsk';
 import { useBallPosition } from './useBallPosition';
@@ -512,14 +513,13 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
   }, [activeModuleId, ensureModuleLoaded]);
 
   /**
-   * 待确认的删除提案。**它不是历史消息**：卡片带回调、不可序列化，
+   * 待确认的清理提案。**它不是历史消息**：卡片带回调、不可序列化，
    * 所以只作为临时状态展示在消息列表末尾，确认或取消后即消失。
+   * `propose_delete`（用户明确要求删除）与 `suggest_cleanup`（评估后的建议清单）共用这一份状态。
    */
-  const [pendingDelete, setPendingDelete] = useState<{
-    moduleId: string;
-    ids: string[];
-    items: AiDeleteTargetSummary[];
-  } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<AiDeleteProposal | null>(null);
+  /** 提案序号：每次新提案递增，作为卡片 key 让勾选状态从"全选"重新开始 */
+  const proposalSeqRef = useRef(0);
   /** 最近一次删除结果，同样只在本次会话里展示 */
   const [deleteResult, setDeleteResult] = useState<AiDeleteOutcome | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -591,10 +591,14 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
     [pushMessage],
   );
 
-  /** 用户点了「确认删除」：这时才真正调用模块的删除入口。 */
-  const handleConfirmDelete = useCallback(async () => {
+  /** 用户完成二次确认后：只执行卡片里勾选出来的那部分。 */
+  const handleConfirmDelete = useCallback(async (selectedIds: string[]) => {
     if (!pendingDelete) return;
-    const { moduleId, ids } = pendingDelete;
+    const { moduleId, items } = pendingDelete;
+    // 只接受卡片里列出的 id：防止越权或陈旧子集进入模块删除流程
+    const allowedIds = new Set(items.map((item) => item.id));
+    const ids = selectedIds.filter((id) => allowedIds.has(id));
+    if (ids.length === 0) return;
     const actions = getModuleActions(moduleId);
     if (!actions?.deleteItems) {
       // 走到这里说明提案所属的模块已经不可用（多半是切了模块或模块被卸载）。
@@ -640,6 +644,25 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
       setIsDeleting(false);
       setPendingDelete(null);
     }
+  }, [pendingDelete, pushAndPersist, t]);
+
+  /**
+   * 用户点卡片「取消」：卡片只是临时状态，直接清空会让这段对话失去记录 ——
+   * 下一轮模型不知道这次清理已被取消，可能重复建议或答非所问。
+   * 因此和删除结果一样落一条本地记录（含项数和名称），作为后续对话的上下文。
+   */
+  const handleCancelDelete = useCallback(() => {
+    if (!pendingDelete) return;
+    const { moduleId, items } = pendingDelete;
+    setPendingDelete(null);
+    // 列表太长时只保留前几项，完整清单本来也已在建议卡片里展示过，避免把上下文撑满。
+    const listedNames = items.slice(0, 8).map((item) => item.label).join(', ');
+    const names = items.length > 8 ? `${listedNames} ...` : listedNames;
+    pushAndPersist(
+      moduleId,
+      t('delete.cancelled', { count: items.length, names }),
+      { localToolOutput: true },
+    );
   }, [pendingDelete, pushAndPersist, t]);
 
   /**
@@ -780,6 +803,12 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
         // 一律拿 id 反查模块当前数据：提案到执行之间用户可能又改过勾选、模块可能重扫过，
         // 解析不到的项直接剔除，绝不照着旧 id 硬执行。
         const resolved = actions?.resolveTargets?.(ids) ?? [];
+        // 标注了不可操作原因的项（系统托管、更新进行中等）不进入勾选/建议/删除流程，
+        // 只保留在模块摘要里供模型解释；这里统一过滤，避免每个工具各写一份判断。
+        const actionable = resolved.filter((target) => !target.blockedReason);
+        const noActionableMessage = resolved.length > 0
+          ? t('tool.notActionable')
+          : t('tool.selectNotFound');
 
         if (call.name === 'select_items') {
           // ⚠️ 模块没登记"勾选"动作时**必须挡在这里**：`?.()` 是静默 no-op，
@@ -790,16 +819,16 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
             report(t('tool.selectNotProvided', { module: moduleId }));
             continue;
           }
-          if (resolved.length === 0) {
-            report(t('tool.selectNotFound'));
+          if (actionable.length === 0) {
+            report(noActionableMessage);
             continue;
           }
-          actions.selectItems(resolved.map((target) => target.id));
+          actions.selectItems(actionable.map((target) => target.id));
           changedData = true;
           report(
             t('tool.selected', {
-              count: resolved.length,
-              names: resolved.map((target) => target.label).join('、'),
+              count: actionable.length,
+              names: actionable.map((target) => target.label).join('、'),
             }),
           );
           continue;
@@ -812,18 +841,46 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
             report(t('tool.deleteNotProvided', { module: moduleId }));
             continue;
           }
-          if (resolved.length === 0) {
-            report(t('tool.selectNotFound'));
+          if (actionable.length === 0) {
+            report(noActionableMessage);
             continue;
           }
           // **不执行**，只弹出确认卡片 —— AI 只能提案，执行权在用户手里
           setDeleteResult(null);
           setPendingDelete({
+            key: ++proposalSeqRef.current,
             moduleId,
-            ids: resolved.map((target) => target.id),
-            items: resolved,
+            source: 'propose',
+            items: actionable,
           });
           changedData = true;
+          continue;
+        }
+
+        if (call.name === TOOL_SUGGEST_CLEANUP) {
+          if (!actions?.deleteItems) {
+            report(t('tool.deleteNotProvided', { module: moduleId }));
+            continue;
+          }
+          if (actionable.length === 0) {
+            report(noActionableMessage);
+            continue;
+          }
+          // 只是展示"可勾选建议清单"：不删除、不勾选、**不结束工具循环**，
+          // 模型还要继续把文字判断说完；用户勾选并二次确认后才会真正执行删除。
+          setDeleteResult(null);
+          setPendingDelete({
+            key: ++proposalSeqRef.current,
+            moduleId,
+            source: 'suggest',
+            items: actionable,
+          });
+          report(
+            t('tool.suggested', {
+              count: actionable.length,
+              names: actionable.map((target) => target.label).join('、'),
+            }),
+          );
         }
       }
 
@@ -1399,11 +1456,11 @@ export function AiAssistant({ activeModuleId }: AiAssistantProps) {
           streamingText={streamingText}
           streamingReasoning={streamingReasoning}
           reasoningByMessage={reasoningByModule[activeModuleId ?? ''] ?? EMPTY_REASONING}
-          pendingDelete={pendingDelete?.items ?? null}
+          pendingDelete={pendingDelete}
           deleteResult={deleteResult}
           isDeleting={isDeleting}
-          onConfirmDelete={() => void handleConfirmDelete()}
-          onCancelDelete={() => setPendingDelete(null)}
+          onConfirmDelete={(selectedIds) => void handleConfirmDelete(selectedIds)}
+          onCancelDelete={handleCancelDelete}
           onRetry={handleRetry}
           isSending={isSending}
           errorMessage={errorMessage}
