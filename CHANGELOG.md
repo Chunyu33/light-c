@@ -4,14 +4,12 @@ English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 
 Older release notes live on the [GitHub Releases page](https://github.com/evanlau/LightC/releases).
 
-## Unreleased
+## v2.20.2
 
-- While Windows Update is downloading or installing, junk cleanup pauses the update cache selection and explains why, so files in use are not deleted.
-- Update cache cleanup now covers update staging leftovers; upgrade leftovers are shown with a shortcut to Windows Disk Cleanup instead.
-- Locked update files are skipped during cleanup instead of being scheduled for deletion on reboot.
+- While Windows Update is downloading or installing, junk cleanup pauses the update cache selection and explains why; update staging leftovers can now be cleaned, and locked update files are skipped instead of being scheduled for deletion on reboot.
+- Directory Analyzer can analyze any folder you choose and shows the scanned folder in the results; leftover cleanup now finds update caches of installed apps and browser update downloads instead of skipping them.
+- The AI assistant panel can be dragged to resize and expanded/restored in one click, and answers now render tables, nested lists and links; when assessing what can be cleaned you can tick suggestions in the panel and clean them after a second confirmation, with a record kept if you cancel — context-menu entries, registry redundancy and shell icons are supported too.
 - Log cleanup now includes archived component installation log packages while keeping the active component log.
-- Directory Analyzer can now analyze any folder you choose and shows the scanned folder in the results; the deep scan toggle uses the same switch style as junk cleanup, and custom-folder results are view-only.
-- The AI assistant panel can be dragged to resize and expanded/restored in one click; answers now render Markdown tables, nested lists and links, and when assessing what can be cleaned you can tick suggestions in the panel and clean them after a second confirmation, with a record kept if you cancel; context-menu entries, registry redundancy and shell icons can now also be reviewed for cleanup by the assistant.
 
 ## v2.20.1
 

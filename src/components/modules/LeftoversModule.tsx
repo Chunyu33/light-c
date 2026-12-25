@@ -738,7 +738,7 @@ export function LeftoversModule({ isPageActive = true }: ModuleRenderProps) {
         `扫描到 ${scanResult.leftovers.length} 项残留或缓存，合计 ${formatSize(scanResult.total_size)}`,
         `（${distribution}），当前勾选 ${selectedPaths.size} 项。`,
         `最大的三个：${topThree}。`,
-        `口径：只判断 AppData / ProgramData 的一级目录，子目录不单独统计；置信度是启发式评分，不保证准确。`,
+        `口径：常规残留只判断 AppData / ProgramData 的一级目录；另定向扫描作用域目录下的更新器和浏览器更新器缓存，子目录不单独统计；置信度是启发式评分，不保证准确。`,
         `「更新缓存」这一类删掉只会让更新器下次重新下载，不影响已安装的程序；其余条目没有这个保证。`,
         `含 .exe/.dll/.sys 的目录用「删除选中」会被跳过，只能用「深度清理」；删除不可恢复。`,
       ].join('');

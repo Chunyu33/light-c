@@ -119,7 +119,9 @@ static RE_VERSION_FOLDER: Lazy<Regex> = Lazy::new(|| Regex::new(r"^v?\d+(\.\d+){
 /// 下次更新重新下载一遍 —— 这是本模块里唯一能对用户明确说"后果是什么"的一类，
 /// 所以值得单独标出来（`DetectionCategory::UpdaterCache`），而不是混进"高置信度"。
 static RE_UPDATER_DIR: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(^|[-_. ])(updater|update)([-_. ]|$)|updater$").unwrap()
+    // 末尾的 (updater|update)$ 覆盖 GoogleUpdate / EdgeUpdate 这类无分隔符的驼峰后缀；
+    // 单独的 Update/Updates 由 GENERIC_FOLDER_NAMES 挡在快速通道之外。
+    Regex::new(r"(^|[-_. ])(updater|update)([-_. ]|$)|(updater|update)$").unwrap()
 });
 
 /// 应用自己的缓存/日志目录。
@@ -130,8 +132,60 @@ static RE_UPDATER_DIR: Lazy<Regex> = Lazy::new(|| {
 /// 里已经被排除了，那是垃圾清理模块的地盘，两边都报会让用户以为"删了没删掉"。
 /// 这条规则只负责"名字里带缓存特征的应用目录"。
 static RE_CACHE_DIR: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"cache|caches|crashpad|crashrpt|crashdumps|crashreports|logs?$|temp$|tmp$").unwrap()
+    // crashreports? 同时覆盖单复数（RailCrashReport 这类单数命名）。
+    Regex::new(r"cache|caches|crashpad|crashrpt|crashdumps|crashreports?|logs?$|temp$|tmp$").unwrap()
 });
+
+/// 更新器目录名判断（只做名称匹配，白名单/通用名保护在调用处处理）。
+fn is_updater_dir_name(name_lower: &str) -> bool {
+    RE_UPDATER_DIR.is_match(name_lower)
+}
+
+/// 缓存/日志目录名判断。
+///
+/// `logs?$` 会误伤 `catalogs`（系统目录清单不是日志缓存），这里显式排除。
+fn is_cache_dir_name(name_lower: &str) -> bool {
+    if name_lower == "catalogs" {
+        return false;
+    }
+    RE_CACHE_DIR.is_match(name_lower)
+}
+
+/// 强缓存/更新器目录分类：命中返回对应类别，通用目录名（update/cache/temp/logs 等）
+/// 返回 None，避免被独立快速通道直接放行。
+fn strong_cache_category(name_lower: &str) -> Option<DetectionCategory> {
+    if GENERIC_FOLDER_NAMES.contains(&name_lower) {
+        return None;
+    }
+    if is_updater_dir_name(name_lower) {
+        return Some(DetectionCategory::UpdaterCache);
+    }
+    if is_cache_dir_name(name_lower) {
+        return Some(DetectionCategory::CacheDir);
+    }
+    None
+}
+
+/// 已知浏览器更新器的下载/安装缓存目录。
+///
+/// 这些位置在 Google / Microsoft 白名单厂商目录下，一级扫描看不到；
+/// 只定向开放这几个明确可重建的缓存子目录，不放开整个厂商目录。
+fn known_browser_update_cache_paths(root: &Path) -> Vec<(PathBuf, &'static str)> {
+    vec![
+        (root.join("Google\\Update\\Download"), "Google Update Download"),
+        (root.join("Google\\Update\\Install"), "Google Update Install"),
+        (root.join("Microsoft\\EdgeUpdate\\Download"), "Edge Update Download"),
+        (root.join("Microsoft\\EdgeUpdate\\Install"), "Edge Update Install"),
+    ]
+}
+
+/// 系统 ProgramData 路径：优先环境变量，兼容系统盘不是 C 的安装；扫描与删除边界共用。
+fn program_data_dir() -> Option<PathBuf> {
+    let candidate = std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+    candidate.exists().then_some(candidate)
+}
 
 // ============================================================================
 // 数据模型
@@ -375,6 +429,8 @@ fn build_whitelist_rules() -> Vec<WhitelistRule> {
         // 两边都报的后果是用户在 A 删完、去 B 还看到同一条，以为没删掉。
         WhitelistRule::Exact("npm-cache".into()),
         WhitelistRule::Exact("pnpm-cache".into()),
+        // MSI 安装缓存：删掉已安装软件无法卸载/修复，属于系统托管目录。
+        WhitelistRule::Exact("package cache".into()),
         // ==================== 常见应用（精确匹配） ====================
         WhitelistRule::Exact("google".into()),
         WhitelistRule::Exact("chrome".into()),
@@ -1255,6 +1311,15 @@ impl LeftoverScanner {
                         continue;
                     }
 
+                    // 强缓存/更新器目录（通用名在函数内排除）。
+                    // 作用域目录 @scope 本身只是容器，不参与普通评分；它下面的更新器/缓存
+                    // 由 scan_nested_cache_directories 定向识别。像 @deepseek-...-updater
+                    // 这种本身就命中更新器的顶层目录仍然正常走普通流程。
+                    let strong_cache = strong_cache_category(&folder_lower);
+                    if folder_name.starts_with('@') && strong_cache.is_none() {
+                        continue;
+                    }
+
                     // 模拟器检测（高置信度短路）
                     let emulator_match = self.detect_emulator(&folder_name);
 
@@ -1280,8 +1345,8 @@ impl LeftoverScanner {
                     let last_modified = Self::get_last_modified(&path);
 
                     // 更新器目录 / 缓存目录：名字就能说明它是什么，与装没装、改没改无关
-                    let is_updater_dir = RE_UPDATER_DIR.is_match(&folder_lower);
-                    let is_cache_dir = !is_updater_dir && RE_CACHE_DIR.is_match(&folder_lower);
+                    let is_updater_dir = strong_cache == Some(DetectionCategory::UpdaterCache);
+                    let is_cache_dir = strong_cache == Some(DetectionCategory::CacheDir);
 
                     // ============ 评分（基线 0.0） ============
                     let mut ctx = ScoringContext::new();
@@ -1360,29 +1425,35 @@ impl LeftoverScanner {
                         }
 
                         // ---- 负向信号 ----
+                        // 更新器/缓存目录的后果明确（更新器重新下载 / 程序自行重建），
+                        // 不能再用"已安装应用"或"最近修改"把它们扣到门槛以下；
+                        // 否则已安装应用的更新缓存（刚下载、应用还在用）永远扫不出来。
+                        let skip_ownership_and_recency = strong_cache.is_some();
+                        if !skip_ownership_and_recency {
+                            // -0.45 文件夹名精确匹配当前已安装应用 DisplayName。
+                            // DisplayName 来源于当前注册表，代表软件仍有安装记录；把它作为保护信号能降低误伤正在使用软件数据的概率。
+                            if self.app_map.matches_display_name(&folder_lower) {
+                                ctx.add(
+                                    -0.45,
+                                    format!("匹配当前已安装应用 DisplayName: {}", folder_name),
+                                );
+                            } else if let Some(owner) =
+                                self.app_map.installed_app_for_name(&folder_lower)
+                            {
+                                // -0.35 词元匹配到仍安装着的应用。
+                                // 精确匹配漏掉的正是最常见的形态：`ms-playwright` / `Code` /
+                                // `comfyui-desktop-2-updater` —— 它们和 DisplayName 从来不一致，
+                                // 不扣分就会以 0.30 的身份出现在结果里，被用户当成"可以删"。
+                                ctx.add(
+                                    -0.35,
+                                    format!("目录名与仍在安装的应用吻合: {}", owner),
+                                );
+                            }
 
-                        // -0.45 文件夹名精确匹配当前已安装应用 DisplayName。
-                        // DisplayName 来源于当前注册表，代表软件仍有安装记录；把它作为保护信号能降低误伤正在使用软件数据的概率。
-                        if self.app_map.matches_display_name(&folder_lower) {
-                            ctx.add(
-                                -0.45,
-                                format!("匹配当前已安装应用 DisplayName: {}", folder_name),
-                            );
-                        } else if let Some(owner) = self.app_map.installed_app_for_name(&folder_lower)
-                        {
-                            // -0.35 词元匹配到仍安装着的应用。
-                            // 精确匹配漏掉的正是最常见的形态：`ms-playwright` / `Code` /
-                            // `comfyui-desktop-2-updater` —— 它们和 DisplayName 从来不一致，
-                            // 不扣分就会以 0.30 的身份出现在结果里，被用户当成"可以删"。
-                            ctx.add(
-                                -0.35,
-                                format!("目录名与仍在安装的应用吻合: {}", owner),
-                            );
-                        }
-
-                        // -0.60 文件夹名精确匹配已安装应用的 InstallLocation 末级目录
-                        if let Some(owner) = self.app_map.find_owner(&folder_lower) {
-                            ctx.add(-0.60, format!("映射到已安装应用: {}", owner));
+                            // -0.60 文件夹名精确匹配已安装应用的 InstallLocation 末级目录
+                            if let Some(owner) = self.app_map.find_owner(&folder_lower) {
+                                ctx.add(-0.60, format!("映射到已安装应用: {}", owner));
+                            }
                         }
 
                         // -0.40 通用目录名
@@ -1399,7 +1470,8 @@ impl LeftoverScanner {
                         //
                         // 空壳目录不参与：它的修改时间几乎必然等于"内容被删掉的那一刻"，
                         // 拿它当"最近还在用"的证据是反的 —— 那恰恰是卸载刚发生。
-                        if days_old < 7 && !is_empty_shell {
+                        // 更新器/缓存目录也不参与：刚下载/刚写入正是缓存存在的原因。
+                        if !skip_ownership_and_recency && days_old < 7 && !is_empty_shell {
                             ctx.add(-0.20, format!("最近 {} 天内有修改", days_old));
                         }
 
@@ -1428,11 +1500,9 @@ impl LeftoverScanner {
 
                     let detection_category = if emulator_match.is_some() {
                         DetectionCategory::HighConfidenceLeftover
-                    } else if is_updater_dir {
+                    } else if let Some(cache_category) = strong_cache.clone() {
                         // 比"高置信度"更具体：这一类连删掉的后果都能说清
-                        DetectionCategory::UpdaterCache
-                    } else if is_cache_dir {
-                        DetectionCategory::CacheDir
+                        cache_category
                     } else if *source == LeftoverSource::ProgramData
                         && ctx.score < SYSTEM_SHARED_SCORE_LIMIT
                     {
@@ -1447,13 +1517,20 @@ impl LeftoverScanner {
                         LeftoverType::Normal
                     };
 
+                    // 已确认的缓存/更新器目录按完整目录统计：probe 只到 4 层，深层缓存会被低估。
+                    let (entry_size, entry_file_count) = if strong_cache.is_some() {
+                        calculate_dir_stats(&path)
+                    } else {
+                        (probe.total_size, probe.file_count)
+                    };
+
                     leftovers.push(LeftoverEntry {
                         path: path.to_string_lossy().to_string(),
-                        size: probe.total_size,
+                        size: entry_size,
                         app_name: folder_name,
                         source: source.clone(),
                         last_modified,
-                        file_count: probe.file_count,
+                        file_count: entry_file_count,
                         is_emulator: emulator_match.is_some(),
                         is_virtual_disk: false,
                         leftover_type,
@@ -1462,9 +1539,16 @@ impl LeftoverScanner {
                         reasons: ctx.reasons,
                     });
 
-                    total_size += probe.total_size;
+                    total_size += entry_size;
                 }
             }
+        }
+
+        // 定向扫描嵌套更新器/缓存目录：只覆盖作用域目录与已知浏览器更新器缓存，
+        // 不做全量递归（通用应用缓存由垃圾清理的深度扫描负责，避免两个模块重复报同一条）。
+        for entry in self.scan_nested_cache_directories(&scan_paths, user_whitelist) {
+            total_size += entry.size;
+            leftovers.push(entry);
         }
 
         // 【深度扫描】扫描虚拟磁盘文件
@@ -1826,6 +1910,151 @@ impl LeftoverScanner {
     }
 
     /// 获取需要扫描的路径列表
+    /// 定向扫描嵌套的更新器/缓存目录。
+    ///
+    /// 只做两类（不做全量递归 AppData，避免和垃圾清理深度扫描重复、也避免耗时）：
+    /// 1. `@scope\<child>` 作用域目录下的直接子目录，child 名必须命中强缓存/更新器规则；
+    /// 2. 已知浏览器更新器的 Download / Install 缓存目录。
+    fn scan_nested_cache_directories(
+        &self,
+        scan_paths: &[(PathBuf, LeftoverSource)],
+        user_whitelist: &[leftover_whitelist::LeftoverWhitelistEntry],
+    ) -> Vec<LeftoverEntry> {
+        let mut results = Vec::new();
+
+        for (base_path, source) in scan_paths {
+            if !base_path.exists() || *source == LeftoverSource::ProgramData {
+                continue;
+            }
+
+            // 作用域目录（npm 风格的 @scope）：只往下看一层，子目录名必须命中强规则。
+            if let Ok(entries) = fs::read_dir(base_path) {
+                for entry in entries.filter_map(|e| e.ok()) {
+                    let scope_path = entry.path();
+                    if !scope_path.is_dir() {
+                        continue;
+                    }
+                    let Some(scope_name) = scope_path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                    else {
+                        continue;
+                    };
+                    if !scope_name.starts_with('@') {
+                        continue;
+                    }
+                    // 像 @deepseek-...-updater 这种本身就是更新器目录的顶层目录，
+                    // 已在主流程作为条目处理，不再把它的内部子目录重复扫一遍。
+                    if strong_cache_category(&scope_name.to_lowercase()).is_some() {
+                        continue;
+                    }
+                    let Ok(children) = fs::read_dir(&scope_path) else {
+                        continue;
+                    };
+                    for child in children.filter_map(|e| e.ok()) {
+                        let child_path = child.path();
+                        if !child_path.is_dir() {
+                            continue;
+                        }
+                        let Some(child_name) = child_path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().to_string())
+                        else {
+                            continue;
+                        };
+                        let Some(category) = strong_cache_category(&child_name.to_lowercase())
+                        else {
+                            continue;
+                        };
+                        let reason = match category {
+                            DetectionCategory::UpdaterCache => format!(
+                                "作用域目录 {} 下的更新器目录（删除后更新时会重新下载）",
+                                scope_name
+                            ),
+                            _ => format!(
+                                "作用域目录 {} 下的缓存/日志目录（删除后程序会自行重新生成）",
+                                scope_name
+                            ),
+                        };
+                        if let Some(entry) = self.build_nested_cache_entry(
+                            &child_path,
+                            source,
+                            category,
+                            child_name,
+                            reason,
+                            user_whitelist,
+                        ) {
+                            results.push(entry);
+                        }
+                    }
+                }
+            }
+
+            // 浏览器更新器缓存只在 LocalAppData 下；目录位于 Google/Microsoft 白名单厂商目录里，
+            // 这里按已知精确路径定向放行（不放开整个厂商目录）。
+            if *source == LeftoverSource::LocalAppData {
+                for (candidate, display_name) in known_browser_update_cache_paths(base_path) {
+                    if !candidate.is_dir() {
+                        continue;
+                    }
+                    let reason = format!(
+                        "浏览器更新器下载/安装缓存：{}（删除后更新时会重新下载）",
+                        display_name
+                    );
+                    if let Some(entry) = self.build_nested_cache_entry(
+                        &candidate,
+                        source,
+                        DetectionCategory::UpdaterCache,
+                        display_name.to_string(),
+                        reason,
+                        user_whitelist,
+                    ) {
+                        results.push(entry);
+                    }
+                }
+            }
+        }
+
+        results
+    }
+
+    /// 构造嵌套缓存条目：完整统计大小与文件数，体积/空目录/白名单门槛与一级扫描一致。
+    fn build_nested_cache_entry(
+        &self,
+        path: &Path,
+        source: &LeftoverSource,
+        category: DetectionCategory,
+        app_name: String,
+        reason: String,
+        user_whitelist: &[leftover_whitelist::LeftoverWhitelistEntry],
+    ) -> Option<LeftoverEntry> {
+        if leftover_whitelist::contains_path(user_whitelist, path) {
+            return None;
+        }
+        let folder_name = path.file_name()?.to_string_lossy().to_string();
+        if self.is_whitelisted(&folder_name) {
+            return None;
+        }
+        let (size, file_count) = calculate_dir_stats(path);
+        if file_count == 0 || size < self.min_size_threshold {
+            return None;
+        }
+        Some(LeftoverEntry {
+            path: path.to_string_lossy().to_string(),
+            size,
+            app_name,
+            source: source.clone(),
+            last_modified: Self::get_last_modified(path),
+            file_count,
+            is_emulator: false,
+            is_virtual_disk: false,
+            leftover_type: LeftoverType::Normal,
+            confidence: 0.80,
+            detection_category: category,
+            reasons: vec![reason],
+        })
+    }
+
     fn get_scan_paths(&self) -> Vec<(PathBuf, LeftoverSource)> {
         let mut paths = Vec::new();
 
@@ -1848,8 +2077,7 @@ impl LeftoverScanner {
         }
 
         // ProgramData
-        let program_data = PathBuf::from(r"C:\ProgramData");
-        if program_data.exists() {
+        if let Some(program_data) = program_data_dir() {
             paths.push((program_data, LeftoverSource::ProgramData));
         }
 
@@ -2003,8 +2231,7 @@ fn deletion_roots() -> Vec<PathBuf> {
     if let Some(roaming) = dirs::data_dir() {
         roots.push(roaming);
     }
-    let program_data = PathBuf::from(r"C:\ProgramData");
-    if program_data.exists() {
+    if let Some(program_data) = program_data_dir() {
         roots.push(program_data);
     }
     roots
@@ -2110,9 +2337,10 @@ fn delete_folders_in(
     }
 }
 
-/// 递归计算目录大小
-fn calculate_dir_size(path: &std::path::Path) -> u64 {
+/// 递归统计目录大小与文件数（不跟随软链接/junction，避免环与跨盘容量）。
+fn calculate_dir_stats(path: &std::path::Path) -> (u64, u32) {
     let mut size = 0u64;
+    let mut file_count = 0u32;
     if let Ok(entries) = std::fs::read_dir(path) {
         for entry in entries.flatten() {
             // `file_type()` 不跟随软链接 / junction：用 `is_dir()` 会跟进去，
@@ -2121,15 +2349,23 @@ fn calculate_dir_size(path: &std::path::Path) -> u64 {
                 continue;
             };
             if file_type.is_dir() {
-                size += calculate_dir_size(&entry.path());
+                let (child_size, child_files) = calculate_dir_stats(&entry.path());
+                size += child_size;
+                file_count += child_files;
             } else if file_type.is_file() {
                 if let Ok(metadata) = entry.metadata() {
                     size += metadata.len();
+                    file_count += 1;
                 }
             }
         }
     }
-    size
+    (size, file_count)
+}
+
+/// 递归计算目录大小
+fn calculate_dir_size(path: &std::path::Path) -> u64 {
+    calculate_dir_stats(path).0
 }
 
 /// 检查路径是否在允许删除的范围内（可注入根目录，便于测试）。
@@ -2171,7 +2407,42 @@ fn is_safe_leftover_path_under(path: &Path, roots: &[PathBuf]) -> bool {
         path.parent()
             .map(|parent| components_eq_ignore_case(parent, root))
             .unwrap_or(false)
+            || is_allowed_nested_leftover_dir(path, root)
     })
+}
+
+/// 嵌套更新缓存目录的删除放行规则（与 scan_nested_cache_directories 一一对应）：
+/// 1. root\@scope\<leaf>，且 leaf 命中强缓存/更新器规则；
+/// 2. root 下已知浏览器更新器缓存的精确路径（Google\Update\Download 等）。
+/// 其它二级目录一律拒绝，避免把任意深层目录纳入整目录删除范围。
+fn is_allowed_nested_leftover_dir(path: &Path, root: &Path) -> bool {
+    if known_browser_update_cache_paths(root)
+        .iter()
+        .any(|(candidate, _)| components_eq_ignore_case(path, candidate))
+    {
+        return true;
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Some(parent_name) = parent
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+    else {
+        return false;
+    };
+    if !parent_name.starts_with('@') {
+        return false;
+    }
+    let Some(grandparent) = parent.parent() else {
+        return false;
+    };
+    if !components_eq_ignore_case(grandparent, root) {
+        return false;
+    }
+    path.file_name()
+        .map(|name| strong_cache_category(&name.to_string_lossy().to_lowercase()).is_some())
+        .unwrap_or(false)
 }
 
 /// 按组件比较，忽略大小写（Windows 路径大小写不敏感）。
@@ -2925,5 +3196,149 @@ mod tests {
             !DISK_SCAN_SKIP_DIRS.contains(&"packages"),
             "Local/Packages 正是 WSL 磁盘所在，任何情况下都不能整体跳过"
         );
+    }
+
+    /// 名称规则：补上驼峰 *Update 后缀、crashreport 单数，且不把 catalogs 当缓存。
+    #[test]
+    fn cache_and_updater_name_rules_cover_suffixes_without_false_positive() {
+        assert!(is_updater_dir_name("googleupdate"));
+        assert!(is_updater_dir_name("microsoftedgeupdate"));
+        assert!(is_updater_dir_name("workbuddy-desktop-updater"));
+        assert!(is_cache_dir_name("railcrashreport"));
+        assert!(is_cache_dir_name("tsvncache"));
+        assert!(is_cache_dir_name("squirreltemp"));
+        assert!(!is_cache_dir_name("catalogs"));
+        assert_eq!(strong_cache_category("update"), None, "通用名不能走快速通道");
+        assert_eq!(strong_cache_category("googleupdate"), Some(DetectionCategory::UpdaterCache));
+        assert_eq!(strong_cache_category("railcrashreport"), Some(DetectionCategory::CacheDir));
+    }
+
+    #[test]
+    fn package_cache_is_whitelisted() {
+        let rules = build_whitelist_rules();
+        assert!(
+            rules.iter().any(|rule| rule.matches("package cache")),
+            "MSI 的 Package Cache 必须受保护"
+        );
+    }
+
+    /// 已安装应用 + 最近写入的更新器/缓存目录不能被负向信号扣到门槛下。
+    #[test]
+    fn installed_app_updater_and_cache_dirs_are_reported() {
+        let base = case_dir("installed-cache");
+        let root = base.join("Local");
+        let updater = root.join("antigravity-updater");
+        let cache_dir = root.join("AviraWebView2Cache");
+        fs::create_dir_all(&updater).expect("创建更新器目录失败");
+        fs::create_dir_all(&cache_dir).expect("创建缓存目录失败");
+        // 超过 1MB 门槛；exe 同时命中"包含可执行文件"正向信号
+        fs::write(updater.join("update.exe"), vec![0u8; 2 * 1024 * 1024])
+            .expect("写入更新器文件失败");
+        fs::write(cache_dir.join("cache.bin"), vec![0u8; 2 * 1024 * 1024])
+            .expect("写入缓存文件失败");
+
+        let scanner = scanner_with_apps(&["Antigravity", "Avira"], &[]);
+        let result = scanner.scan_with_paths(
+            vec![(root.clone(), LeftoverSource::LocalAppData)],
+            &[],
+        );
+
+        let updater_entry = result
+            .leftovers
+            .iter()
+            .find(|entry| entry.path == updater.to_string_lossy())
+            .expect("已安装应用的更新器目录不能被安装词元/最近修改扣没");
+        assert_eq!(updater_entry.detection_category, DetectionCategory::UpdaterCache);
+
+        let cache_entry = result
+            .leftovers
+            .iter()
+            .find(|entry| entry.path == cache_dir.to_string_lossy())
+            .expect("已安装应用的缓存目录不能被安装词元/最近修改扣没");
+        assert_eq!(cache_entry.detection_category, DetectionCategory::CacheDir);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// 泛化名 Update 不能因为快速通道被当成更新器缓存。
+    #[test]
+    fn generic_update_folder_is_not_fast_pathed() {
+        let base = case_dir("generic-update");
+        let root = base.join("Local");
+        let folder = root.join("Update");
+        fs::create_dir_all(&folder).expect("创建目录失败");
+        fs::write(folder.join("update.exe"), vec![0u8; 2 * 1024 * 1024])
+            .expect("写入文件失败");
+
+        let scanner = scanner_with_apps(&[], &[]);
+        let result = scanner.scan_with_paths(
+            vec![(root.clone(), LeftoverSource::LocalAppData)],
+            &[],
+        );
+        assert!(
+            result.leftovers.is_empty(),
+            "单独的 Update 是通用名，不该被报成更新器缓存: {:?}",
+            result.leftovers.iter().map(|entry| &entry.path).collect::<Vec<_>>()
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// 嵌套更新器缓存：作用域目录与浏览器更新器缓存能被扫描，且删除边界同步放行。
+    #[test]
+    fn nested_updater_caches_are_scanned_and_deletion_scope_is_narrow() {
+        let base = case_dir("nested-updater");
+        let root = base.join("Local");
+        let scoped_updater = root.join("@genie").join("workbuddy-desktop-updater");
+        let unrelated = root.join("@genie").join("normal-app");
+        let browser_download = root.join("Google").join("Update").join("Download");
+        let browser_parent = root.join("Google").join("Update");
+        for dir in [&scoped_updater, &unrelated, &browser_download] {
+            fs::create_dir_all(dir).expect("创建嵌套目录失败");
+            fs::write(dir.join("payload.bin"), vec![0u8; 2 * 1024 * 1024])
+                .expect("写入嵌套文件失败");
+        }
+
+        let scanner = scanner_with_apps(&[], &[]);
+        let result = scanner.scan_with_paths(
+            vec![(root.clone(), LeftoverSource::LocalAppData)],
+            &[],
+        );
+        let paths: Vec<&str> = result.leftovers.iter().map(|entry| entry.path.as_str()).collect();
+        assert!(
+            paths.contains(&scoped_updater.to_string_lossy().as_ref()),
+            "作用域目录下的更新器缓存应被扫到: {:?}",
+            paths
+        );
+        assert!(
+            paths.contains(&browser_download.to_string_lossy().as_ref()),
+            "浏览器更新器下载缓存应被扫到: {:?}",
+            paths
+        );
+        assert!(
+            !paths.contains(&unrelated.to_string_lossy().as_ref()),
+            "作用域目录下不匹配缓存/更新器规则的子目录不能被误报: {:?}",
+            paths
+        );
+        assert!(
+            !paths.contains(&root.join("@genie").to_string_lossy().as_ref()),
+            "作用域容器 @genie 本身不应作为残留条目: {:?}",
+            paths
+        );
+        let browser_entry = result
+            .leftovers
+            .iter()
+            .find(|entry| entry.path == browser_download.to_string_lossy())
+            .expect("浏览器更新器缓存条目缺失");
+        assert_eq!(browser_entry.detection_category, DetectionCategory::UpdaterCache);
+
+        // 删除边界必须只放行这两类嵌套路径，不能放开整个二级/三级目录。
+        let roots = vec![root.clone()];
+        assert!(is_safe_leftover_path_under(&scoped_updater, &roots));
+        assert!(is_safe_leftover_path_under(&browser_download, &roots));
+        assert!(!is_safe_leftover_path_under(&unrelated, &roots));
+        assert!(!is_safe_leftover_path_under(&browser_parent, &roots));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
