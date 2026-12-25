@@ -6,11 +6,11 @@
 // 只负责展示与输入，会话状态与请求都在 AiAssistant 里。
 // ============================================================================
 
-import { useEffect, useMemo, useRef, useState, memo } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
-import { AlertCircle, Check, Copy, Droplet, Eraser, FileText, History, Loader2, Maximize2, Minimize2, Minus, Plus, RefreshCw, Send, Square, User, X } from 'lucide-react';
+import { AlertCircle, Check, Copy, Droplet, Eraser, FileText, History, Loader2, Maximize2, Minimize2, Plus, RefreshCw, Send, Square, User, X } from 'lucide-react';
 import { useTheme } from '../../contexts';
 import { Select } from '../ui/Select';
 import { Slider } from '../ui/Slider';
@@ -95,7 +95,7 @@ const ChatMessageBody = memo(function ChatMessageBody({
   );
 
   return (
-    <div style={{ userSelect: 'all' }} className={`flex items-start gap-2 ${isUser ? 'flex-row-reverse' : ''}`}>
+    <div className={`flex items-start gap-2 ${isUser ? 'flex-row-reverse' : ''}`}>
       <div
         className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full ${
           isUser ? 'bg-[var(--bg-hover)] text-[var(--text-muted)]' : ''
@@ -121,7 +121,7 @@ const ChatMessageBody = memo(function ChatMessageBody({
               用户手打的纯文本保留原换行。 */
           className={`min-w-0 max-w-full select-text break-words rounded-xl px-2.5 py-1.5 text-sm leading-relaxed ${
             isUser
-              ? 'whitespace-pre-wrap bg-[var(--brand-green)] text-white'
+              ? 'ai-user-bubble whitespace-pre-wrap bg-[var(--brand-green)] text-white'
               : 'bg-[var(--ai-bubble-bg)] text-[var(--text-primary)]'
           }`}
         >
@@ -456,6 +456,58 @@ export function AiChatPanel({
 
   // 尺寸可拖拽调整并持久化；未调整时用 CSS 里的 em + 视口计算值
   const { sizeStyle, hasCustomSize, isMaximized, startResize, toggleMaximize, resetSize } = usePanelSize();
+  const panelRef = useRef<HTMLDivElement>(null);
+  /**
+   * 展开/还原前的面板矩形。按钮/双击会先量当前尺寸再触发状态变化，
+   * 布局更新后由 useLayoutEffect 用 Web Animations 补齐宽高过渡；
+   * 拖拽时直接改尺寸，不走这条路径，避免跟手延迟。
+   */
+  const sizeTransitionFromRef = useRef<{ width: number; height: number } | null>(null);
+  const sizeAnimationRef = useRef<Animation | null>(null);
+  const capturePanelRect = useCallback(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    const rect = panel.getBoundingClientRect();
+    sizeTransitionFromRef.current = { width: rect.width, height: rect.height };
+  }, []);
+  const handleToggleMaximize = useCallback(() => {
+    capturePanelRect();
+    toggleMaximize();
+  }, [capturePanelRect, toggleMaximize]);
+  const handleResetSize = useCallback(() => {
+    // 已经是默认尺寸时 resetSize 不会改变状态，别留下待消费的起始矩形给下一次变化
+    if (!hasCustomSize && !isMaximized) return;
+    capturePanelRect();
+    resetSize();
+  }, [capturePanelRect, hasCustomSize, isMaximized, resetSize]);
+  // sizeStyle 变化后的首次布局：只有主动触发的切换才补过渡（拖拽/窗口缩放保持即时）。
+  useLayoutEffect(() => {
+    const from = sizeTransitionFromRef.current;
+    sizeTransitionFromRef.current = null;
+    const panel = panelRef.current;
+    if (!from || !panel) return;
+    // 快速连点可能还在上一段过渡中：先停掉，量到的目标尺寸才准确
+    sizeAnimationRef.current?.cancel();
+    sizeAnimationRef.current = null;
+    const to = panel.getBoundingClientRect();
+    if (Math.abs(to.width - from.width) < 0.5 && Math.abs(to.height - from.height) < 0.5) return;
+    if (typeof panel.animate !== 'function') return;
+    const animation = panel.animate(
+      [
+        { width: `${from.width}px`, height: `${from.height}px` },
+        { width: `${to.width}px`, height: `${to.height}px` },
+      ],
+      { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+    );
+    sizeAnimationRef.current = animation;
+    animation.onfinish = () => {
+      if (sizeAnimationRef.current === animation) sizeAnimationRef.current = null;
+    };
+  }, [sizeStyle]);
+  useEffect(() => () => {
+    sizeAnimationRef.current?.cancel();
+    sizeAnimationRef.current = null;
+  }, []);
   const { glass } = useTheme();
   // 面板背景不透明度：只在液态玻璃外观下可见可调；未自定义时跟随主题默认
   const {
@@ -489,6 +541,7 @@ export function AiChatPanel({
         所以这里必须是花括号包起来的形式。（注释里也不能出现闭合符本身，
         否则这段注释会提前结束。） */}
     <motion.div
+      ref={panelRef}
       /* 应用根节点设了 select-none（防止界面像网页一样被拖选），
          但对话内容**必须能选中复制** —— 这里显式覆盖回来。 */
       initial={{ opacity: 0, y: 12, scale: 0.96 }}
@@ -503,7 +556,7 @@ export function AiChatPanel({
       {!isMaximized ? (
         <div
           onPointerDown={startResize}
-          onDoubleClick={resetSize}
+          onDoubleClick={handleResetSize}
           title={hasCustomSize ? t('resizeHintCustom') : t('resizeHint')}
           className="group absolute left-0 top-0 z-10 h-8 w-8 cursor-nwse-resize"
         >
@@ -544,7 +597,7 @@ export function AiChatPanel({
         ) : null}
         <button
           type="button"
-          onClick={toggleMaximize}
+          onClick={handleToggleMaximize}
           title={isMaximized ? t('restore') : t('expand')}
           aria-label={isMaximized ? t('restore') : t('expand')}
           className="shrink-0 rounded-lg p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -564,11 +617,11 @@ export function AiChatPanel({
         <button
           type="button"
           onClick={onCollapse}
-          title={t('collapse')}
-          aria-label={t('collapse')}
+          title={t('close')}
+          aria-label={t('close')}
           className="shrink-0 rounded-lg p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
-          <Minus className="h-3.5 w-3.5" />
+          <X className="h-3.5 w-3.5" />
         </button>
       </header>
 

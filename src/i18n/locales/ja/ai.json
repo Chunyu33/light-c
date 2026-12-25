@@ -1,7 +1,7 @@
 {
   "ballTitle": "AI アシスタント",
   "panelTitle": "AI アシスタント",
-  "collapse": "折りたたむ",
+  "close": "閉じる",
   "clear": "会話を消去",
   "clearTitle": "この会話を消去しますか？",
   "clearBody": "このモジュールの全日付の会話記録（今日だけでなく）を削除します。元に戻せません。",

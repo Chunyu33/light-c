@@ -1,7 +1,7 @@
 {
   "ballTitle": "AI 助手",
   "panelTitle": "AI 助手",
-  "collapse": "收起",
+  "close": "关闭",
   "clear": "清空对话",
   "clearTitle": "清空当前对话？",
   "clearBody": "会删除这个模块所有日期的对话记录（不只是今天），删除后无法恢复。",

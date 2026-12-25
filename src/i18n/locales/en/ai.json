@@ -1,7 +1,7 @@
 {
   "ballTitle": "AI assistant",
   "panelTitle": "AI assistant",
-  "collapse": "Collapse",
+  "close": "Close",
   "clear": "Clear chat",
   "clearTitle": "Clear this conversation?",
   "clearBody": "This deletes this module's conversation from all dates (not just today) and cannot be undone.",

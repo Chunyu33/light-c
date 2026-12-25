@@ -1,7 +1,7 @@
 {
   "ballTitle": "AI 助手",
   "panelTitle": "AI 助手",
-  "collapse": "收合",
+  "close": "關閉",
   "clear": "清空對話",
   "clearTitle": "清空目前對話？",
   "clearBody": "會刪除這個模組所有日期的對話記錄（不只是今天），刪除後無法復原。",

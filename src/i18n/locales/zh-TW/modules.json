@@ -489,7 +489,7 @@
     "scopeAppData": "僅 AppData",
     "customReadOnly": "自選目錄分析：僅供檢視，不提供清理",
     "folderScanWait": "分析可能需要較長時間，請耐心等候",
-    "pickFolder": "選擇目錄",
+    "pickFolder": "指定目錄",
     "clearFolder": "清除所選目錄",
     "pickFolderTitle": "選擇要分析的目錄",
     "pickFolderFailed": "選擇目錄失敗",

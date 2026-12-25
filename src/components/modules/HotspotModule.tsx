@@ -887,11 +887,13 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
       />
     </div>
   );
-  // 标题后的范围槽：固定 w-28，三种状态同宽，切换深度/选目录都不会撑高或挤动标题行。
-  // 快速模式显示「仅 AppData」而不是空占位，让用户始终知道当前扫的是什么。
+  // 标题后的范围槽：固定 w-28、固定高度（与 DriveSelect 的 sm 尺寸 2rem+2px 对齐），
+  // 切换深度/选目录都不会撑高或挤动标题行。
+  // 配色按"字段"统一：可选时（盘符/自选目录）用和 Select 一样的描边+卡片底；
+  // 不可选的「仅 AppData」只留一行次级文字，不再做成和按钮一样的实心胶囊，避免抢视觉。
   const scopeSlot = customDir ? (
     <div
-      className="flex items-center gap-1 w-28 min-w-0 shrink-0 pl-2.5 pr-1 py-1.5 rounded-lg bg-[var(--bg-hover)] text-xs text-[var(--text-primary)]"
+      className="flex items-center gap-1 h-[calc(2rem_+_2px)] w-28 min-w-0 shrink-0 pl-2.5 pr-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-card)] text-xs leading-5 text-[var(--text-primary)] transition-colors hover:border-[var(--brand-green)]/50"
       title={customDir}
       onClick={(event) => event.stopPropagation()}
     >
@@ -902,7 +904,7 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
         onClick={handlePickFolder}
         disabled={moduleState.status === 'scanning'}
         className="min-w-0 flex-1 truncate text-left hover:text-[var(--brand-green)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-        title={moduleT('hotspot.pickFolder')}
+        title={customDir}
       >
         {folderDisplayName(customDir)}
       </button>
@@ -921,7 +923,7 @@ export function HotspotModule({ isPageActive = true }: ModuleRenderProps) {
     driveSelector
   ) : (
     <span
-      className="inline-flex items-center justify-center w-28 shrink-0 px-2 py-1.5 rounded-lg bg-[var(--bg-hover)] text-xs text-[var(--text-muted)] select-none"
+      className="inline-flex h-[calc(2rem_+_2px)] w-28 shrink-0 items-center px-2.5 text-xs text-[var(--text-muted)] select-none"
       title={moduleT('hotspot.appDataOnly')}
     >
       {moduleT('hotspot.scopeAppData')}
