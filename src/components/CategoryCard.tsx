@@ -3,7 +3,7 @@
 // 使用虚拟列表优化大量文件的渲染性能
 // ============================================================================
 
-import { useState, useRef, useMemo, memo, useCallback } from 'react';
+import { useState, useRef, memo, useCallback } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -18,6 +18,7 @@ import {
 import { openInFolder, openFile, openRecycleBin, openDiskCleanup } from '../api/commands';
 import { Checkbox } from './ui/Checkbox';
 import { stripWindowsDevicePrefix } from '../utils/searchEngine';
+import type { CategorySelectionState } from '../utils/junkSelection';
 import type { CategoryScanResult, FileInfo } from '../types';
 import { formatSize } from '../utils/format';
 import { useTranslation } from 'react-i18next';
@@ -51,6 +52,8 @@ const getRiskText = (level: number) => {
 interface CategoryCardProps {
   category: CategoryScanResult;
   selectedPaths: Set<string>;
+  /** 父层按整类口径算好的勾选展示状态（深度扫描含未加载文件） */
+  selectionState: CategorySelectionState;
   onToggleFile: (path: string) => void;
   onToggleCategory: (categoryName: string, files: FileInfo[], selected: boolean) => void;
   onSearchFile: (file: FileInfo) => void;
@@ -67,6 +70,7 @@ interface CategoryCardProps {
 export function CategoryCard({
   category,
   selectedPaths,
+  selectionState,
   onToggleFile,
   onToggleCategory,
   onSearchFile,
@@ -82,23 +86,13 @@ export function CategoryCard({
   const [expanded, setExpanded] = useState(false);
   const parentRef = useRef<HTMLDivElement>(null);
 
-  // 使用useMemo缓存计算结果，避免重复计算
-  const { selectedCount, selectedSize, isAllSelected, isPartialSelected } = useMemo(() => {
-    let count = 0;
-    let size = 0;
-    for (const f of category.files) {
-      if (selectedPaths.has(f.path)) {
-        count++;
-        size += f.size;
-      }
-    }
-    return {
-      selectedCount: count,
-      selectedSize: size,
-      isAllSelected: count === category.files.length && category.files.length > 0,
-      isPartialSelected: count > 0 && count < category.files.length,
-    };
-  }, [category.files, selectedPaths]);
+  const {
+    selectedCount,
+    selectedSize,
+    isAllSelected,
+    isPartialSelected,
+    wholeSelected,
+  } = selectionState;
 
   // 虚拟列表配置
   const virtualizer = useVirtualizer({
@@ -179,9 +173,10 @@ export function CategoryCard({
               {commonT('fileCount', { count: category.file_count.toLocaleString() })}
               {selectedCount > 0 && (
                 <span className="text-[var(--brand-green)] ml-1">
-                  {/* 深度分类分页时提示完整删除口径，避免把当前页大小误认为分类总量。 */}
-                  {hasMore && selectedCount === category.files.length
-                    ? commonT('selectedPage', { count: selectedCount.toLocaleString() })
+                  {/* 只有真正整类选中（深度分页且无排除项）才提示"包含完整分类"，
+                      避免把首屏 500 条全选误报成整类清理。 */}
+                  {wholeSelected && hasMore && selectedCount === category.file_count
+                    ? commonT('selectedPage', { count: category.files.length.toLocaleString() })
                     : commonT('selectedFiles', { count: selectedCount.toLocaleString(), size: formatSize(selectedSize) })}
                 </span>
               )}

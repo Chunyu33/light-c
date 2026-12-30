@@ -37,6 +37,14 @@ import {
   type WindowsUpdateStatus,
 } from '../../api/commands';
 import { formatSize } from '../../utils/format';
+import {
+  buildDefaultSelection,
+  buildSelectAllSelection,
+  getCategorySelectionState,
+  getExcludedPaths,
+  getSelectionStats,
+  isPagedCategory,
+} from '../../utils/junkSelection';
 import { openSearchUrl } from '../../utils/searchEngine';
 import type {
   CategoryScanResult,
@@ -219,11 +227,16 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
     summary: () => {
       const result = deepScanResult ?? scanResult;
       if (!result) return null;
+      // 统一走 getSelectionStats：深度扫描整类选中时要把未加载文件也计入。
+      const stats = getSelectionStats(
+        result.categories,
+        selectedPaths,
+        selectedCategoryNames,
+        scanMode,
+      );
       return [
         `扫描结果：共 ${result.total_file_count} 个文件，合计 ${formatSize(result.total_size)}。`,
-        // 勾选数必须按**文件路径集合**统计：分类集合只在"整类被勾选"时才写入，
-        // 扫描后的默认勾选走的是 selectedPaths（踩过：读分类集合会得到 0）
-        `用户已勾选 ${selectedPaths.size} 个文件。`,
+        `用户已勾选 ${stats.count} 个文件。`,
       ].join('\n');
     },
     // 可操作项 = 分类。id 用 **category 枚举**（序列化成 "RecycleBin" 这种稳定键），
@@ -237,7 +250,8 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
         detail: [
           formatSize(category.total_size),
           `${category.file_count} 个文件`,
-          `已勾选 ${category.files.filter((file) => selectedPaths.has(file.path)).length} 个`,
+          // 已勾选数同样按整类口径统计，避免深度扫描时只报首屏 500 条。
+          `已勾选 ${getCategorySelectionState(category, selectedPaths, selectedCategoryNames, scanMode).selectedCount} 个`,
           category.description,
         ].filter(Boolean).join(' · '),
         // 回收站清空后无法恢复，卡片上要单独标出来。
@@ -317,6 +331,8 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
       }
 
       const paths: string[] = [];
+      // 后端按 display_name 匹配分类并展开未加载文件；分类枚举 id 只用于前端定位。
+      const categoryDisplayNames: string[] = [];
       const blockedFailures: { name: string; reason: string }[] = [];
       for (const id of ids) {
         const category = result.categories.find((item) => item.category === id);
@@ -327,6 +343,7 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
           continue;
         }
         category.files.forEach((file) => paths.push(file.path));
+        categoryDisplayNames.push(category.display_name);
       }
       if (paths.length === 0) {
         return {
@@ -337,7 +354,7 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
         };
       }
 
-      const outcome = await handleDelete(paths, ids);
+      const outcome = await handleDelete(paths, categoryDisplayNames);
       if (!outcome) {
         return { deletedCount: 0, failures: [{ name: '', reason: '删除未执行或失败，详情见界面提示' }] };
       }
@@ -362,57 +379,24 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
   // 阶段一变、或换分区重新走阶段，序号就可能变小 → 进度条往回退。
   // 没有真实的分子分母就不显示百分比，只显示已用时间。
 
-  // 计算选中文件大小
-  const selectedSize = useMemo(() => {
-    if (!scanResult) return 0;
-    let total = 0;
-    for (const category of scanResult.categories) {
-      for (const f of category.files) {
-        if (selectedPaths.has(f.path)) {
-          total += f.size;
-        }
-      }
-      if (scanMode === 'deep' && selectedCategoryNames.has(category.display_name)) {
-        // 整类选择时以分类总量为基准，再扣除当前页明确取消的条目。
-        const excludedSize = category.files
-          .filter((file) => !selectedPaths.has(file.path))
-          .reduce((sum, file) => sum + file.size, 0);
-        const selectedCategorySize = Math.max(0, category.total_size - excludedSize);
-        const loadedSelectedSize = category.files
-          .filter((file) => selectedPaths.has(file.path))
-          .reduce((sum, file) => sum + file.size, 0);
-        total += Math.max(0, selectedCategorySize - loadedSelectedSize);
-      }
-    }
-    return total;
-  }, [scanMode, scanResult, selectedCategoryNames, selectedPaths]);
-
-  const selectedFileCount = useMemo(() => {
-    if (!scanResult) return selectedPaths.size;
-    let count = selectedPaths.size;
-    if (scanMode === 'deep') {
-      scanResult.categories.forEach((category) => {
-        if (selectedCategoryNames.has(category.display_name)) {
-          // selectedPaths 已包含当前页，因此这里只增加未加载的文件数。
-          count += Math.max(0, category.file_count - category.files.length);
-        }
-      });
-    }
-    return count;
-  }, [scanMode, scanResult, selectedCategoryNames, selectedPaths]);
+  // 已选数量/大小统一由纯函数推导：摘要、清理按钮、确认弹窗和 AI 摘要共用同一口径。
+  const selectionStats = useMemo(() => (
+    scanResult
+      ? getSelectionStats(scanResult.categories, selectedPaths, selectedCategoryNames, scanMode)
+      : { count: selectedPaths.size, size: 0 }
+  ), [scanMode, scanResult, selectedCategoryNames, selectedPaths]);
+  const selectedSize = selectionStats.size;
+  const selectedFileCount = selectionStats.count;
 
   const fullySelectedDeepCategoryNames = useMemo(() => (
     scanMode === 'deep' ? Array.from(selectedCategoryNames) : []
   ), [scanMode, selectedCategoryNames]);
 
-  const excludedDeepPaths = useMemo(() => {
-    if (scanMode !== 'deep' || !scanResult) return [];
-    return scanResult.categories
-      .filter((category) => selectedCategoryNames.has(category.display_name))
-      .flatMap((category) => category.files
-        .filter((file) => !selectedPaths.has(file.path))
-        .map((file) => file.path));
-  }, [scanMode, scanResult, selectedCategoryNames, selectedPaths]);
+  const excludedDeepPaths = useMemo(() => (
+    scanResult
+      ? getExcludedPaths(scanResult.categories, selectedPaths, selectedCategoryNames, scanMode)
+      : []
+  ), [scanMode, scanResult, selectedCategoryNames, selectedPaths]);
 
   useEffect(() => {
     localStorage.setItem(DEEP_SCAN_STORAGE_KEY, JSON.stringify(deepScanEnabled));
@@ -474,18 +458,14 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
       setUpdateStatus(status);
       const updateLocked = status?.active === true;
 
-      // 默认选中风险等级 <= 2 的文件
-      const defaultSelected = new Set<string>();
-      result.categories.forEach((category) => {
-        if (updateLocked && UPDATE_LOCKED_CATEGORIES.has(category.category)) return;
-        if (category.risk_level <= 2) {
-          category.files.forEach((file) => {
-            defaultSelected.add(file.path);
-          });
-        }
+      // 默认选中风险等级 <= 2 的分类；深度扫描分页分类同时标记为整类选中，
+      // 否则删除只会清理首屏已加载的 500 条。
+      const defaultSelection = buildDefaultSelection(result.categories, {
+        scanMode: currentScanMode,
+        isBlocked: (category) => updateLocked && UPDATE_LOCKED_CATEGORIES.has(category.category),
       });
-      setSelectedPaths(defaultSelected);
-      setSelectedCategoryNames(new Set());
+      setSelectedPaths(defaultSelection.selectedPaths);
+      setSelectedCategoryNames(defaultSelection.selectedCategoryNames);
 
       updateModuleState('junk', {
         status: 'done',
@@ -602,10 +582,6 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
       updateModuleState('junk', { status: 'done', fileCount: 0, totalSize: 0, error: null });
       triggerHealthRefresh();
 
-      // 把结果返回出去：AI 代删时要用它生成"删了多少、失败几项"的结果卡片 ——
-      // 这些数字必须来自后端返回，不能由模型转述。
-      return result;
-
       if (result.success_count > 0) {
         // 后端 summary_message 固定为中文，因此使用结构化结果在前端生成当前语言的摘要。
         const releasedText = result.freed_physical_size > 0
@@ -654,6 +630,9 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
         });
       }
 
+      // 把结果返回出去：AI 代删时要用它生成"删了多少、失败几项"的结果卡片 ——
+      // 这些数字必须来自后端返回，不能由模型转述。
+      return result;
     } catch (err) {
       console.error('删除失败:', err);
       const errorText = String(err);
@@ -746,32 +725,20 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
   // 全选/取消全选
   const toggleAllSelection = useCallback((selected: boolean) => {
     if (!scanResult) return;
-    if (selected) {
-      const allPaths = new Set<string>();
-      scanResult.categories.forEach((category) => {
-        // 系统托管的分类（旧版 Windows 安装）不参与全选：应用内删不掉，
-        // 删了还会丢掉回退旧版本的能力，只能走系统磁盘清理。
-        if (category.system_managed) return;
-        // 更新进行中的更新缓存分类同样不参与全选（后端删除入口会再拦一道）。
-        if (updateStatus?.active && UPDATE_LOCKED_CATEGORIES.has(category.category)) return;
-        category.files.forEach((file) => {
-          allPaths.add(file.path);
-        });
-      });
-      setSelectedCategoryNames(new Set(
-        scanResult.categories
-          .filter((category) => (
-            category.has_more
-            && !category.system_managed
-            && !(updateStatus?.active && UPDATE_LOCKED_CATEGORIES.has(category.category))
-          ))
-          .map((category) => category.display_name),
-      ));
-      setSelectedPaths(allPaths);
-    } else {
+    if (!selected) {
       setSelectedCategoryNames(new Set());
       setSelectedPaths(new Set());
+      return;
     }
+    // 系统托管的分类（旧版 Windows 安装）不参与全选：应用内删不掉，
+    // 删了还会丢掉回退旧版本的能力，只能走系统磁盘清理；
+    // 更新进行中的更新缓存分类同样不参与全选（后端删除入口会再拦一道）。
+    const selection = buildSelectAllSelection(scanResult.categories, (category) => (
+      category.system_managed
+      || Boolean(updateStatus?.active && UPDATE_LOCKED_CATEGORIES.has(category.category))
+    ));
+    setSelectedCategoryNames(selection.selectedCategoryNames);
+    setSelectedPaths(selection.selectedPaths);
   }, [scanResult, updateStatus]);
 
   const handleDeepScanToggle = useCallback((enabled: boolean) => {
@@ -1006,7 +973,7 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
             <ScanSummary
               scanResult={scanResult}
               deleteResult={deleteResult}
-              selectedCount={selectedPaths.size}
+              selectedCount={selectedFileCount}
               selectedSize={selectedSize}
               timingDetail={timingGroups.length > 0 ? <ScanTimingPopover groups={timingGroups} /> : undefined}
               action={
@@ -1068,10 +1035,16 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
                     key={category.display_name}
                     category={category}
                     selectedPaths={selectedPaths}
+                    selectionState={getCategorySelectionState(
+                      category,
+                      selectedPaths,
+                      selectedCategoryNames,
+                      scanMode,
+                    )}
                     onToggleFile={toggleFileSelection}
                     onToggleCategory={toggleCategorySelection}
                     onSearchFile={handleSearchFile}
-                    hasMore={scanMode === 'deep' && category.has_more === true}
+                    hasMore={scanMode === 'deep' && isPagedCategory(category)}
                     onLoadMore={() => handleLoadMoreDeepCategory(category.display_name)}
                     isLoadingMore={loadingDeepCategory === category.display_name}
                     // 更新进行中时禁用更新缓存分类的勾选，并说明原因（按原因码映射文案）
