@@ -183,7 +183,7 @@ export function ModuleCard({
           {headerExtra}
 
           {/* 扫描按钮：完成态也保留按钮边界，避免“重新扫描/检测”在列表里看起来像普通文字。
-              胶囊形（rounded-full）对齐手机端玻璃按钮的语言。 */}
+              非玻璃态用 rounded-xl 与卡片同一档圆角；液态玻璃下由 glass.css 收成胶囊。 */}
           <button
             onClick={(e) => {
               e.stopPropagation();
@@ -191,7 +191,7 @@ export function ModuleCard({
             }}
             disabled={isScanning || scanDisabled}
             className={`
-              flex items-center gap-2 px-5 py-2.5 rounded-full text-[0.93rem] font-semibold transition-all duration-200 shrink-0
+              module-card__scan-button flex items-center gap-2 px-5 py-2.5 rounded-xl text-[0.93rem] font-semibold transition-all duration-200 shrink-0
               border shadow-sm active:scale-[0.98]
               ${isScanning || scanDisabled
                 ? 'border-[var(--border-color)] bg-[var(--bg-hover)] text-[var(--text-faint)] cursor-not-allowed shadow-none'

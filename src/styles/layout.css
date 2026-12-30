@@ -309,9 +309,13 @@
   background: var(--bg-hover);
 }
 
-.sidebar-nav__item--active {
-  color: var(--brand-green);
-  background: var(--brand-green-10);
+/* 非玻璃模式侧栏选中态：整块品牌绿胶囊 + 白字，和主按钮共用同一套强调色。
+   原先的浅绿底 + 绿字对比度不够，加指示条又显得多余；直接实色填充最清楚。
+   只作用于侧边栏，不改设置弹窗和主内容区；玻璃模式仍走 glass.css 的玻璃胶囊。 */
+html:not(.glass) .sidebar-nav__item--active,
+html:not(.glass) .sidebar-nav__item--active:hover {
+  color: #fff;
+  background: var(--brand-green);
 }
 
 .sidebar-nav__item-icon {

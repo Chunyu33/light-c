@@ -7,6 +7,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, useCallback, type ReactNode } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { clearWallpaper, getWallpaperPath, installWallpaper, pickWallpaperDialog } from '../api/commands';
+import { useTheme } from './ThemeContext';
 
 /** 图片适配方式：等比填充裁切 / 等比完整留边 / 原始尺寸居中 */
 export type WallpaperFit = 'cover' | 'contain' | 'center';
@@ -61,6 +62,9 @@ function readSettings(): WallpaperSettings {
 }
 
 export function WallpaperProvider({ children }: { children: ReactNode }) {
+  // 壁纸只在液态玻璃模式下生效：非玻璃态没有模糊层，壁纸会从白色卡片间透出来，整体很乱。
+  // 配置和图片继续保留，重新开启玻璃时恢复显示。
+  const { glass } = useTheme();
   const [settings, setSettings] = useState<WallpaperSettings>(readSettings);
   const [url, setUrl] = useState('');
   /**
@@ -90,7 +94,8 @@ export function WallpaperProvider({ children }: { children: ReactNode }) {
   // 这样切换主题/适配方式不会重挂载主界面，扫描中的模块状态不掉。
   useEffect(() => {
     const root = document.documentElement;
-    root.classList.toggle('has-wallpaper', Boolean(url));
+    // 非玻璃模式不挂 has-wallpaper，直接回到主题纯色底；壁纸配置本身不清空。
+    root.classList.toggle('has-wallpaper', Boolean(url) && glass);
     const versionedUrl = url ? `${url}?v=${revision}` : '';
     root.style.setProperty('--wallpaper-image', versionedUrl ? `url("${versionedUrl}")` : 'none');
     root.style.setProperty('--wallpaper-size', settings.fit === 'center' ? 'auto' : settings.fit);
@@ -103,7 +108,7 @@ export function WallpaperProvider({ children }: { children: ReactNode }) {
     root.style.setProperty('--wallpaper-scrim-dark', `linear-gradient(${darkScrim}, ${darkScrim})`);
     // ⚠️ revision 必须进依赖：换图时文件名不变 → url 字符串不变，
     // 只靠 url 不会重跑这个 effect，新版本号永远注入不进去（换图不刷新的直接原因）。
-  }, [url, revision, settings]);
+  }, [url, revision, settings, glass]);
 
   // 配置变更统一持久化；图片 URL 是运行时状态，不写盘。
   useEffect(() => {

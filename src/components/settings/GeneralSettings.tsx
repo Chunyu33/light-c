@@ -318,7 +318,8 @@ export function GeneralSettings({ mode, setMode }: { mode: ThemeMode; setMode: (
             </div>
           )}
 
-          {/* 背景壁纸：图片存数据目录，这里只放开关和适配选项。 */}
+          {/* 背景壁纸：只在液态玻璃模式下显示。非玻璃态没有模糊层，壁纸透出白色卡片会显得杂乱。 */}
+          {glass && (
           <div className="border-t border-[var(--border-color)] pt-4 space-y-3">
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
@@ -380,6 +381,7 @@ export function GeneralSettings({ mode, setMode }: { mode: ThemeMode; setMode: (
               </div>
             )}
           </div>
+          )}
 
           {/* 使用通用下拉选择器，语言名称长度变化时不会撑开设置页布局。 */}
           <div className="flex items-center justify-between border-t border-[var(--border-color)] pt-4">

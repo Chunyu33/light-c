@@ -4,6 +4,11 @@ English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 
 Older release notes live on the [GitHub Releases page](https://github.com/evanlau/LightC/releases).
 
+## Unreleased
+
+- Fixed junk cleanup after a deep scan selecting only part of each category, which left cleanup incomplete.
+- A few interface details were polished.
+
 ## v2.20.2
 
 - While Windows Update is downloading or installing, junk cleanup pauses the update cache selection and explains why; update staging leftovers can now be cleaned, and locked update files are skipped instead of being scheduled for deletion on reboot.

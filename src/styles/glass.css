@@ -910,6 +910,18 @@ html.glass .glass-dialog button {
   border-radius: 999px;
 }
 
+/* 模块主操作按钮（开始扫描 / 重新扫描 / 检测驱动）：非玻璃态与卡片同为 rounded-xl，
+   液态玻璃下才收成胶囊，对齐手机端玻璃按钮的语言。 */
+html.glass .module-card__scan-button {
+  border-radius: 999px;
+}
+
+/* 底部批量操作条及按钮同理：非玻璃态是圆角矩形，液态玻璃下才是胶囊。 */
+html.glass .module-operation-toolbar,
+html.glass .module-operation-toolbar__button {
+  border-radius: 999px;
+}
+
 /* 列表项卡片（驱动包卡片等）：玻璃态下把灰色分割线换成**白色反光边**，
    再补上顶部内高光与浮起柔投影 —— 这两味是玻璃质感的来源。
    底色不动：组件自己的 --bg-card 在玻璃态下本来就是半透明的 ✓
@@ -1118,11 +1130,7 @@ html.dark.glass .settings-tab--active:hover {
     inset 0 -1px 0 rgba(0, 0, 0, 0.35);
 }
 
-/* 设置弹窗左侧导航的图标同理：正文转深色后，图标用品牌绿做点缀
-   （那里的图标是 lucide 的 svg，直接给 color 即可 —— 它是 stroke=currentColor） */
-html.glass .settings-tab--active svg {
-  color: var(--brand-green);
-}
+/* 设置弹窗左侧导航选中项的图标不再单独染品牌绿，跟随文字主色（与侧边栏一致）。 */
 
 /* 驱动模块自带的吸顶操作栏（它**不使用** ModuleOperationToolbar，是自己的一套）。
    玻璃主题下 --bg-elevated 只有 45% 不透明，而它是 sticky 的、列表内容会从下面滚过去，
