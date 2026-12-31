@@ -15,6 +15,12 @@ fn appdata() -> PathBuf {
         .unwrap_or_else(|_| user_profile().join("AppData").join("Roaming"))
 }
 
+fn local_appdata() -> PathBuf {
+    std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| user_profile().join("AppData").join("Local"))
+}
+
 /// 白名单之外的目录必须被忽略 —— 这条是安全底线：
 /// 删错会话历史或凭据的代价，远大于少省几个 G。
 #[test]
@@ -231,6 +237,30 @@ fn doubao_layout_separates_cache_from_sandbox_runtime() {
     );
 
     let _ = fs::remove_dir_all(&base);
+}
+
+/// 新版豆包把数据目录从 `Local\Doubao` 换到了 `Local\DoubaoWork`（Issue #136）：
+/// 两个候选根都要保留，否则旧版能扫到、新版整组不显示；删除校验也必须认新根。
+#[test]
+fn doubao_spec_covers_legacy_and_doubao_work_roots() {
+    let local = local_appdata();
+    let specs = super::tools::build_specs(&appdata(), &local, &user_profile());
+    let doubao = specs
+        .iter()
+        .find(|spec| spec.id == "doubao")
+        .expect("工具清单里应有豆包");
+
+    assert!(doubao.roots.iter().any(|root| root == &local.join("Doubao")));
+    assert!(doubao.roots.iter().any(|root| root == &local.join("DoubaoWork")));
+
+    let scanner = AiToolScanner::new();
+    assert!(scanner.is_managed_cache_dir(
+        &local
+            .join("DoubaoWork")
+            .join("User Data")
+            .join("Default")
+            .join("Cache")
+    ));
 }
 
 /// CLI 的日志目录名是单数 `log`（Codex 官方就是 `~/.codex/log`），

@@ -196,7 +196,15 @@ pub(super) fn build_specs(
             //
             // 另外 `gecko_cache`（19MB）名字像缓存，里面却是 `gecko2.db` 数据库；
             // `DoubaoLinkRouter` 是独立的路由组件（只有 bin 和 telemetry），都没有可清项。
-            roots: vec![local_appdata.join("Doubao")],
+            //
+            // 新版豆包把数据目录从 `Local\Doubao` 迁到了 `Local\DoubaoWork`（Issue #136）：
+            // 旧目录只剩空的 `Application`，Chromium 的 `User Data\Default`、着色器缓存、
+            // `sandbox_runtime\downloads` 和 `sdk_storage\log` 都在 `DoubaoWork` 下。
+            // 两个根都保留，兼容未升级的旧版本；不存在的根会自动跳过。
+            roots: vec![
+                local_appdata.join("Doubao"),
+                local_appdata.join("DoubaoWork"),
+            ],
             // `downloads` 存的是 `sandbox_runtime\bases` 的安装包（本机 234MB），
             // 已经解压过的运行时不受影响，删掉只是下次初始化沙箱时重新下载。
             // 不进全局白名单：这个名字在别的工具里很可能是用户的下载目录。
