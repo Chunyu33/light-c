@@ -4,6 +4,11 @@ English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 
 Older release notes live on the [GitHub Releases page](https://github.com/evanlau/LightC/releases).
 
+## Unreleased
+
+- Copy connection settings to let an AI assistant inspect disk usage, caches and large files and preview cleanup plans.
+- Automated cleanup is off by default. Enable it to remove old temporary files, protect folders and review cleanup history.
+
 ## v2.20.2
 
 - While Windows Update is downloading or installing, junk cleanup pauses the update cache selection and explains why; update staging leftovers can now be cleaned, and locked update files are skipped instead of being scheduled for deletion on reboot.

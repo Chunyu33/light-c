@@ -2,13 +2,14 @@
 // 设置页面共享配置
 // ============================================================================
 
-import { BookOpen, HardDrive, Info, MessageSquare, Monitor, Moon, Settings, ShieldCheck, SlidersHorizontal, Sparkles, Sun, type LucideIcon } from 'lucide-react';
+import { BookOpen, HardDrive, Info, MessageSquare, Monitor, Moon, Settings, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Workflow, type LucideIcon } from 'lucide-react';
 import { FONT_SIZE_CONFIGS, type FontSizeLevel, type ThemeMode } from '../../contexts';
 import type { SettingsTabDefinition } from './types';
 
 export const SETTINGS_TABS: SettingsTabDefinition[] = [
   { id: 'general', label: 'tabs.general', icon: Settings },
   { id: 'ai', label: 'tabs.ai', icon: Sparkles },
+  { id: 'automation', label: 'tabs.automation', icon: Workflow },
   { id: 'features', label: 'tabs.features', icon: SlidersHorizontal },
   { id: 'guide', label: 'tabs.guide', icon: BookOpen },
   { id: 'disk-info', label: 'tabs.diskInfo', icon: HardDrive },

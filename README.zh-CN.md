@@ -43,6 +43,28 @@ npm run build
 npm run tauri dev
 ```
 
+## 自动化与 MCP
+
+在「设置 → 自动化与 MCP」复制配置到支持本地 stdio 的客户端，命令为同目录的 `lightc-cli.exe`，参数为 `["mcp"]`。无需打开主窗口。源码开发时先运行 `npm run build`，再在 `src-tauri` 运行 `cargo build --locked --bins --features tauri/custom-protocol`，两个程序位于 `target/debug`。
+
+默认只读。连接的客户端能查看磁盘和缓存统计、指定本地目录中的文件名、路径及大小。只连接可信客户端，注意模型可能收到这些信息。保护目录只限制自动删除，不隐藏分析结果。
+
+```powershell
+.\lightc-cli.exe disk
+.\lightc-cli.exe scan junk --json
+.\lightc-cli.exe scan social
+.\lightc-cli.exe scan ai
+.\lightc-cli.exe analyze --drive C:
+.\lightc-cli.exe scan large --path D:\Downloads --min-mb 100
+.\lightc-cli.exe clean --profile safe --dry-run
+.\lightc-cli.exe report
+.\lightc-cli.exe history
+```
+
+自动清理需在桌面设置中明确开启。授权适用于使用该配置的所有本机 CLI 和 MCP 会话，无需每次确认。开启后执行 `lightc-cli.exe clean --profile safe` 将重新扫描并永久删除当前用户 LocalAppData 下 Temp 顶层超过 7 天未修改的普通 .tmp 文件。跳过受保护、隐藏、系统、只读、链接和已变更的文件，不提权、不安排重启删除。报告统计逻辑字节数，实际空闲空间以磁盘查询为准。配置目录保留最近 50 次自动执行记录。
+
+MCP 依次调用 `scan_junk`、`create_cleanup_plan(scan_id)`、`preview_cleanup(plan_id)`、`execute_cleanup(plan_id)`。每次新扫描或新计划都会替换旧记录，计划仅在本次连接中有效，扫描 10 分钟后失效。用 `get_scan_result(scan_id, offset, limit)` 分页查看自动清理候选项。分类统计还包含仅供分析的垃圾，不能按分类或任意路径删除。其余工具包括 `get_disk_info`、`scan_social_cache`、`scan_ai_cache`、`analyze_directory`、`scan_large_files`、`get_cleanup_report`、`get_cleanup_history`。
+
 ## 便携模式
 
 将 `LightC.portable.json` 放在可执行文件旁边。启用后，LightC 会把配置、本地数据和 WebView 数据保存到可执行文件旁边，而不是默认的用户目录。

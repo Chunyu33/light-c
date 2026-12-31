@@ -42,6 +42,28 @@ npm run build
 npm run tauri dev
 ```
 
+## Automation and MCP
+
+Copy the configuration from Settings → Automation & MCP into a trusted stdio client. Run the adjacent `lightc-cli.exe` with `["mcp"]`. The desktop window can stay closed. For development, run `npm run build` and then `cargo build --locked --bins --features tauri/custom-protocol` in `src-tauri`. Both executables appear in `target/debug`.
+
+Access defaults to read-only. Clients can see disk and cache totals, file names, paths and sizes in local directories. A connected model may receive this information. Protected directories restrict automated deletion only.
+
+```powershell
+.\lightc-cli.exe disk
+.\lightc-cli.exe scan junk --json
+.\lightc-cli.exe scan social
+.\lightc-cli.exe scan ai
+.\lightc-cli.exe analyze --drive C:
+.\lightc-cli.exe scan large --path D:\Downloads --min-mb 100
+.\lightc-cli.exe clean --profile safe --dry-run
+.\lightc-cli.exe report
+.\lightc-cli.exe history
+```
+
+Enabling automated cleanup in desktop settings authorizes all local CLI and MCP sessions sharing this configuration without further prompts. Once enabled, `lightc-cli.exe clean --profile safe` rescans and permanently removes regular .tmp files directly under the current user's LocalAppData Temp directory last modified more than seven days ago. Protected, hidden, system, read-only, linked or changed files are skipped. No elevation or reboot deletion is requested. Reports show logical bytes. Check disk space separately for actual savings. The configuration directory retains the last 50 runs.
+
+Use `scan_junk`, `create_cleanup_plan(scan_id)`, `preview_cleanup(plan_id)` and `execute_cleanup(plan_id)` in sequence. Only the latest scan and plan are kept per connection. Scans expire after ten minutes. Page through eligible files with `get_scan_result(scan_id, offset, limit)`. Category totals include analysis-only files. Deletion by category or arbitrary path is unavailable. Other tools include `get_disk_info`, `scan_social_cache`, `scan_ai_cache`, `analyze_directory`, `scan_large_files`, `get_cleanup_report` and `get_cleanup_history`.
+
 ## Portable Mode
 
 Place `LightC.portable.json` beside the executable. LightC then stores its configuration, local data, and WebView data beside the executable instead of the default user profile location.

@@ -6,6 +6,7 @@
 // 模块声明
 mod ai;
 mod ai_models;
+pub mod automation;
 mod cleaner;
 mod commands;
 mod data_dir;
@@ -89,6 +90,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            automation::settings::get_automation_settings,
+            automation::settings::save_automation_settings,
             // 磁盘信息
             get_disk_info,
             get_local_drives,

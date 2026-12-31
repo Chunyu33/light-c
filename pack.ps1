@@ -166,6 +166,8 @@ if (-not (Test-Path $ExePath)) {
     exit 1
 }
 Copy-Item $ExePath $PortableDir -Force
+# 便携版与图形程序放在同一目录，共用本地授权和保护设置。
+Copy-Item (Join-Path $ReleaseDir "lightc-cli.exe") $PortableDir -Force -ErrorAction Stop
 Write-Host "    Copied: LightC.exe" -ForegroundColor White
 
 # 旧 marker 继续保留；manifest 让新版程序能够校验数据目录采用相对路径。

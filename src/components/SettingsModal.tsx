@@ -13,6 +13,7 @@ import { FeedbackSettings } from './settings/FeedbackSettings';
 import { FeatureSettings } from './settings/FeatureSettings';
 import { GeneralSettings } from './settings/GeneralSettings';
 import { AiSettings } from './settings/AiSettings';
+import { AutomationSettings } from './settings/AutomationSettings';
 import { GuideSettings } from './settings/GuideSettings';
 import { SecuritySettings } from './settings/SecuritySettings';
 import { DiskInfoSettings } from './settings/DiskInfoSettings';
@@ -195,13 +196,14 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
       <div className={`glass-dialog settings-dialog relative h-[80vh] w-[76vw] min-h-0 min-w-0 max-h-[calc(100vh-24px)] max-w-[calc(100vw-24px)] overflow-hidden rounded-2xl bg-[var(--bg-card)] shadow-2xl ${isVisible ? 'modal-content-in' : enteredRef.current ? 'modal-content-out' : 'opacity-0'}`}>
         <div className={`flex h-full${isResizingNav ? ' settings-modal--resizing' : ''}`}>
           <aside
-            className="glass-nav-pane relative shrink-0 border-r border-[var(--border-color)] bg-[var(--bg-main)] py-4"
+            className="glass-nav-pane relative flex flex-col shrink-0 border-r border-[var(--border-color)] bg-[var(--bg-main)] py-4"
             style={{ width: renderedNavWidth }}
           >
             <div className="mb-4 px-4">
               <h2 className="text-sm font-semibold text-[var(--text-primary)]">{t('title')}</h2>
             </div>
-            <nav className="space-y-1 px-2">
+            {/* 增加自动化入口后，小窗口和大字号下也要能滚动到最后一项。 */}
+            <nav className="min-h-0 overflow-y-auto space-y-1 px-2">
               {SETTINGS_TABS.map(({ id, label, icon: Icon }) => (
                 <button
                   key={id}
@@ -255,6 +257,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
             <div className="min-h-0 flex-1 overflow-auto p-5">
               {activeTab === 'general' && <GeneralSettings mode={mode} setMode={setMode} />}
               {activeTab === 'ai' && <AiSettings />}
+              {activeTab === 'automation' && <AutomationSettings />}
               {activeTab === 'features' && <FeatureSettings />}
               {activeTab === 'disk-info' && <DiskInfoSettings />}
               {activeTab === 'guide' && <GuideSettings />}

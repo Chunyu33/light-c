@@ -101,7 +101,25 @@
     "unsavedDesc": "继续会丢掉当前表单里的改动，确定吗？",
     "unsavedDiscard": "丢弃并继续"
   },
+  "automation": {
+    "connection": "连接 MCP 客户端",
+    "connectionHint": "将复制内容中的 lightc 条目合并到可信客户端的 mcpServers 中。即使关闭自动清理，客户端仍能扫描磁盘并获取文件名和路径。",
+    "copy": "复制 MCP 配置",
+    "missing": "未找到命令行程序。请将对应版本的 lightc-cli.exe 放在 LightC 主程序旁，然后重新打开此页。",
+    "copyFailed": "复制配置失败",
+    "enable": "允许 CLI 和 MCP 自动清理",
+    "scope": "开启后，本机调用方无需逐次确认即可永久删除当前用户 %LOCALAPPDATA%\\Temp 根目录下超过 7 天未修改的 .tmp 普通文件。不会清理子目录。",
+    "protected": "受保护目录",
+    "protectedHint": "仅阻止自动清理，不限制读取或手动清理。",
+    "add": "添加保护目录",
+    "remove": "移除对 {{path}} 的保护",
+    "removeTitle": "移除目录保护？",
+    "loadFailed": "无法读取自动化设置",
+    "saveFailed": "无法保存自动化设置",
+    "pickFailed": "无法选择目录"
+  },
   "tabs": {
+    "automation": "自动化与 MCP",
     "ai": "AI 助手",
     "general": "通用",
     "features": "功能设置",

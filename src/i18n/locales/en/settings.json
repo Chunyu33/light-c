@@ -101,7 +101,25 @@
     "unsavedDesc": "Continuing will discard the edits in this form. Continue?",
     "unsavedDiscard": "Discard and continue"
   },
+  "automation": {
+    "connection": "Connect an MCP client",
+    "connectionHint": "Merge the lightc entry into mcpServers in a trusted client. Even with cleanup off, clients can scan disks and access file names and paths.",
+    "copy": "Copy MCP configuration",
+    "missing": "CLI missing. Place the matching lightc-cli.exe beside LightC and reopen this page.",
+    "copyFailed": "Could not copy configuration",
+    "enable": "Allow automatic cleanup via CLI and MCP",
+    "scope": "Local callers can permanently delete regular .tmp files last modified over 7 days ago directly under your %LOCALAPPDATA%\\Temp folder without further confirmation. Subfolders are excluded.",
+    "protected": "Protected folders",
+    "protectedHint": "Protection only applies to automatic cleanup. Scans and manual cleanup are unaffected.",
+    "add": "Add protected folder",
+    "remove": "Stop protecting {{path}}",
+    "removeTitle": "Remove folder protection?",
+    "loadFailed": "Could not load automation settings",
+    "saveFailed": "Could not save automation settings",
+    "pickFailed": "Could not select a folder"
+  },
   "tabs": {
+    "automation": "Automation",
     "ai": "AI assistant",
     "general": "General",
     "features": "Features",

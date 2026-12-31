@@ -101,7 +101,25 @@
     "unsavedDesc": "続行すると現在の入力内容は破棄されます。よろしいですか？",
     "unsavedDiscard": "破棄して続行"
   },
+  "automation": {
+    "connection": "MCP クライアントに接続",
+    "connectionHint": "信頼できるクライアントの mcpServers に lightc の設定を追加してください。自動クリーンアップをオフにしても、ディスクのスキャンとファイル名やパスの取得は可能です。",
+    "copy": "MCP 設定をコピー",
+    "missing": "コマンドラインツールが見つかりません。対応する lightc-cli.exe を LightC と同じフォルダーに置き、このページを開き直してください。",
+    "copyFailed": "設定をコピーできませんでした",
+    "enable": "CLI と MCP による自動クリーンアップを許可",
+    "scope": "有効にすると、ローカルのプログラムがユーザーの %LOCALAPPDATA%\\Temp 直下にある、最終更新から 7 日を超えた通常の .tmp ファイルを確認なしで完全に削除できます。サブフォルダーは対象外です。",
+    "protected": "保護するフォルダー",
+    "protectedHint": "自動クリーンアップからのみ保護します。スキャンや手動のクリーンアップには影響しません。",
+    "add": "保護するフォルダーを追加",
+    "remove": "{{path}} の保護を解除",
+    "removeTitle": "フォルダーの保護を解除しますか？",
+    "loadFailed": "自動化設定を読み込めませんでした",
+    "saveFailed": "自動化設定を保存できませんでした",
+    "pickFailed": "フォルダーを選択できませんでした"
+  },
   "tabs": {
+    "automation": "自動化と MCP",
     "ai": "AI アシスタント",
     "general": "一般",
     "features": "機能設定",
