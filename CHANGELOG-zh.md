@@ -4,9 +4,10 @@
 
 更早版本的更新记录见 [GitHub Releases 页面](https://github.com/evanlau/LightC/releases)。
 
-## 未发布
+## v2.20.3
 
 - 修复深度扫描后垃圾清理默认只选中部分文件、清理不完整的问题。
+- AI 工具清理现在能识别新版豆包，以及智谱 AutoClaw 的默认和自定义数据目录。
 - 界面细节做了一些调整。
 
 ## v2.20.2

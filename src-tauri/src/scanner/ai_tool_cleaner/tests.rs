@@ -263,6 +263,53 @@ fn doubao_spec_covers_legacy_and_doubao_work_roots() {
     ));
 }
 
+/// AutoClaw 支持自定义数据目录：`data-location.json` 里的路径要成为候选根，
+/// 但缺少 Chromium 标记的任意目录不能被当成数据根（否则会把无关目录的 logs/Cache 当缓存）。
+#[test]
+fn autoclaw_roots_include_default_and_custom_data_location() {
+    let base = std::env::temp_dir().join("lightc-ai-clean-autoclaw");
+    let _ = fs::remove_dir_all(&base);
+    let appdata = base.join("Roaming");
+    let local = base.join("Local");
+    let user = base.join("User");
+    let official = appdata.join("AutoClaw-official");
+    let custom_data = base.join("CustomData");
+    let fake = base.join("Fake");
+    let legacy_official = appdata.join("AutoClaw");
+
+    fs::create_dir_all(&official).unwrap();
+    fs::create_dir_all(&legacy_official).unwrap();
+    fs::create_dir_all(custom_data.join("Cache")).unwrap();
+    fs::create_dir_all(&fake).unwrap();
+    fs::write(custom_data.join("Local State"), b"{}").unwrap();
+    fs::write(
+        official.join("data-location.json"),
+        serde_json::json!({ "version": 1, "path": custom_data.to_string_lossy() }).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        legacy_official.join("data-location.json"),
+        serde_json::json!({ "version": 1, "path": fake.to_string_lossy() }).to_string(),
+    )
+    .unwrap();
+
+    let specs = super::tools::build_specs(&appdata, &local, &user);
+    let autoclaw = specs
+        .iter()
+        .find(|spec| spec.id == "autoclaw")
+        .expect("工具清单里应有 AutoClaw");
+
+    assert!(autoclaw.roots.iter().any(|root| root == &official));
+    assert!(autoclaw.roots.iter().any(|root| root == &local.join("AutoClaw 2")));
+    assert!(autoclaw.roots.iter().any(|root| root == &custom_data));
+    assert!(
+        !autoclaw.roots.iter().any(|root| root == &fake),
+        "没有 Chromium 数据标记的目录不能作为自定义根"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
 /// CLI 的日志目录名是单数 `log`（Codex 官方就是 `~/.codex/log`），
 /// 全局白名单里必须有它，否则 CLI 工具的日志永远扫不到。
 #[test]

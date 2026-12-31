@@ -27,6 +27,64 @@ pub(super) struct ToolSpec {
     pub(super) extra_cleanable_prefixes: &'static [&'static str],
 }
 
+/// AutoClaw 的候选数据根目录。
+///
+/// 默认数据目录随渠道/版本叫 `Roaming\AutoClaw-official`、`Roaming\AutoClaw`、
+/// `Local\Zwork` 等；用户改过数据位置时，AutoClaw 会把路径写进
+/// `%APPDATA%\AutoClaw-official\data-location.json`（形如
+/// `{"version":1,"path":"D:\\...\\autoclaw"}`），只扫默认目录会漏掉整块缓存。
+///
+/// 自定义路径来自本机配置文件，必须校验后才当作扫描根：
+/// ① 绝对路径且不含 `.` / `..`；② 目录里有 Chromium 的 `Local State` 或
+/// `Preferences` 标记，避免配置指向无关目录后把别人的 `logs` / `Cache` 当缓存删掉。
+fn autoclaw_roots(appdata: &Path, local_appdata: &Path, user_profile: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![
+        local_appdata.join("Zwork"),
+        appdata.join("Zwork"),
+        local_appdata.join("AutoClaw"),
+        appdata.join("AutoClaw"),
+        // 安装/更新器日志目录与官方渠道默认数据目录（本机实测两者都在 C 盘用户目录下）
+        local_appdata.join("AutoClaw 2"),
+        local_appdata.join("AutoClaw-official"),
+        appdata.join("AutoClaw-official"),
+        user_profile.join(".autoclaw"),
+    ];
+
+    for folder in ["AutoClaw-official", "AutoClaw"] {
+        let config = appdata.join(folder).join("data-location.json");
+        let Ok(content) = std::fs::read_to_string(&config) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&content) else {
+            continue;
+        };
+        let Some(raw_path) = parsed.get("path").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        let path = PathBuf::from(raw_path.trim());
+        let has_relative_component = path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::CurDir | std::path::Component::ParentDir
+            )
+        });
+        if !path.is_absolute() || has_relative_component || !path.is_dir() {
+            continue;
+        }
+        if !path.join("Local State").is_file() && !path.join("Preferences").is_file() {
+            continue;
+        }
+        if !roots
+            .iter()
+            .any(|root| root.to_string_lossy().eq_ignore_ascii_case(&path.to_string_lossy()))
+        {
+            roots.push(path);
+        }
+    }
+
+    roots
+}
+
 /// 工具清单。
 ///
 /// Trae 这类用户量小的先不做；Codex 和 dsh 按用户反馈优先排进来。
@@ -266,17 +324,11 @@ pub(super) fn build_specs(
             extra_cleanable_prefixes: &[],
         },
         ToolSpec {
-            // AutoClaw：数据目录名是 Zwork（不是应用名），Local/Roaming 各一份；
-            // 另给应用名与点目录候选，适配不同安装方式的命名差异
+            // AutoClaw（智谱）：数据目录名在不同渠道/版本里叫 Zwork、AutoClaw、AutoClaw-official，
+            // 并且允许用户把数据目录改到别的盘（见 autoclaw_roots 的读取逻辑）。
             id: "autoclaw",
             name: "AutoClaw",
-            roots: vec![
-                local_appdata.join("Zwork"),
-                appdata.join("Zwork"),
-                local_appdata.join("AutoClaw"),
-                appdata.join("AutoClaw"),
-                user_profile.join(".autoclaw"),
-            ],
+            roots: autoclaw_roots(appdata, local_appdata, user_profile),
             extra_cleanable_names: &[],
             extra_cleanable_prefixes: &[],
         },

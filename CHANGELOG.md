@@ -4,9 +4,10 @@ English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 
 Older release notes live on the [GitHub Releases page](https://github.com/evanlau/LightC/releases).
 
-## Unreleased
+## v2.20.3
 
 - Fixed junk cleanup after a deep scan selecting only part of each category, which left cleanup incomplete.
+- AI tool cleanup now recognizes the new Doubao data directory and AutoClaw's default and custom data locations.
 - A few interface details were polished.
 
 ## v2.20.2
