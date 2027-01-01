@@ -851,6 +851,8 @@ export interface EnhancedDeleteResult {
   summary_message: string;
   /** 清理过程的警告提示（如深度扫描会话过期导致的降级），正常删除时为 null */
   warning?: string | null;
+  /** 是否因用户点击停止而提前结束（已处理的条目结果仍然有效） */
+  cancelled: boolean;
 }
 
 /**
@@ -859,6 +861,11 @@ export interface EnhancedDeleteResult {
  */
 export async function enhancedDeleteFiles(paths: string[]): Promise<EnhancedDeleteResult> {
   return invoke<EnhancedDeleteResult>('enhanced_delete_files', { paths });
+}
+
+/** 请求停止正在进行的删除，后端在条目之间检查取消标记。 */
+export async function cancelDelete(): Promise<void> {
+  return invoke<void>('cancel_delete');
 }
 
 export interface DeepJunkDeleteOptions {
@@ -1326,6 +1333,8 @@ export interface ContextMenuEntry {
   needs_admin: boolean;
   /** 鏄惁涓虹郴缁熶繚鎶ゆ潯鐩紙涓嶅彲閫変腑鍒犻櫎锛?*/
   is_system_protected: boolean;
+  /** 是否为第三方 COM 右键扩展（DLL 存在但不在 Windows 系统目录；只读，用于界面归类） */
+  is_third_party_handler: boolean;
   /** 椋庨櫓绛夌骇锛?safe" | "caution" | "danger"锛?*/
   risk_level: string;
 }

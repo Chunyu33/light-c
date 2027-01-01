@@ -14,6 +14,7 @@ import {
   Trash2,
   AlertTriangle,
   Shield,
+  Lock,
   ChevronDown,
   ChevronRight,
   FolderOpen,
@@ -88,7 +89,10 @@ function getContextMenuBlockedReason(
   entry: ContextMenuEntry,
   isAdmin: boolean | null,
 ): string | undefined {
-  if (entry.is_system_protected) return '系统保护项，不允许清理';
+  if (entry.is_system_protected) {
+    // 第三方扩展同样只读，但不能把它说成系统保护项
+    return entry.is_third_party_handler ? '第三方扩展，不允许清理' : '系统保护项，不允许清理';
+  }
   if (entry.needs_admin && isAdmin === false) return '需要管理员权限';
   return undefined;
 }
@@ -111,13 +115,16 @@ function EntryRow({ entry, isSelected, onToggle }: EntryRowProps) {
   const isInvalid = isInvalidContextMenuEntry(entry);
   const isUnknown = isUnknownContextMenuEntry(entry);
   const isProtected = entry.is_system_protected;
+  const isThirdParty = entry.is_third_party_handler;
 
   return (
     <div
       className={`
         rounded-xl border transition-colors
         ${isProtected
-          ? 'bg-[var(--color-danger)]/5 border-[var(--color-danger)]/15 cursor-not-allowed'
+          ? isThirdParty
+            ? 'bg-[var(--color-warning)]/5 border-[var(--color-warning)]/15 cursor-not-allowed'
+            : 'bg-[var(--color-danger)]/5 border-[var(--color-danger)]/15 cursor-not-allowed'
           : isSelected
             ? 'bg-[var(--brand-green-10)] border-[var(--brand-green-20)] cursor-pointer'
             : 'bg-[var(--bg-main)] border-transparent hover:bg-[var(--bg-hover)] cursor-pointer'
@@ -143,7 +150,9 @@ function EntryRow({ entry, isSelected, onToggle }: EntryRowProps) {
           className={`
             w-9 h-9 rounded-lg flex items-center justify-center shrink-0
             ${isProtected
-              ? 'bg-[var(--color-danger)]/15'
+              ? isThirdParty
+                ? 'bg-[var(--color-warning)]/15'
+                : 'bg-[var(--color-danger)]/15'
               : isInvalid
                 ? 'bg-[var(--color-danger)]/10'
                 : isUnknown
@@ -153,7 +162,9 @@ function EntryRow({ entry, isSelected, onToggle }: EntryRowProps) {
           `}
         >
           {isProtected
-            ? <Shield className="w-4 h-4 text-[var(--color-danger)]" />
+            ? isThirdParty
+              ? <Lock className="w-4 h-4 text-[var(--color-warning)]" />
+              : <Shield className="w-4 h-4 text-[var(--color-danger)]" />
             : isInvalid
               ? <AlertTriangle className="w-4 h-4 text-[var(--color-danger)]" />
               : isUnknown
@@ -171,12 +182,17 @@ function EntryRow({ entry, isSelected, onToggle }: EntryRowProps) {
             </p>
 
             {/* 风险等级标签 */}
-            {entry.risk_level === 'danger' && (
+            {entry.risk_level === 'danger' && !isThirdParty && (
               <span className="px-1.5 py-0.5 rounded text-[0.71rem] font-medium bg-[var(--color-danger)]/15 text-[var(--color-danger)] shrink-0">
                 {moduleT('contextMenu.systemProtected')}
               </span>
             )}
-            {entry.risk_level === 'caution' && (
+            {isThirdParty && (
+              <span className="px-1.5 py-0.5 rounded text-[0.71rem] font-medium bg-[var(--color-warning)]/15 text-[var(--color-warning)] shrink-0">
+                {moduleT('contextMenu.thirdPartyHandler')}
+              </span>
+            )}
+            {entry.risk_level === 'caution' && !isThirdParty && (
               <span className="px-1.5 py-0.5 rounded text-[0.71rem] font-medium bg-[var(--color-warning)]/10 text-[var(--color-warning)] shrink-0">
                 {moduleT('contextMenu.caution')}
               </span>
@@ -227,10 +243,18 @@ function EntryRow({ entry, isSelected, onToggle }: EntryRowProps) {
             </p>
           )}
 
-          {/* 系统保护提示 */}
+          {/* 只读原因：系统保护与第三方扩展分开措辞，避免把 7-Zip 等误标成系统组件 */}
           {isProtected && (
-            <p className="text-xs mt-0.5 text-[var(--color-danger)]/70">
-              {moduleT('contextMenu.comWarning')}
+            <p
+              className={`text-xs mt-0.5 ${
+                isThirdParty ? 'text-[var(--color-warning)]/80' : 'text-[var(--color-danger)]/70'
+              }`}
+            >
+              {moduleT(
+                isThirdParty
+                  ? 'contextMenu.thirdPartyHandlerWarning'
+                  : 'contextMenu.comWarning',
+              )}
             </p>
           )}
         </div>
@@ -357,7 +381,9 @@ export function ContextMenuModule({ isPageActive = true }: ModuleRenderProps) {
         `目标程序：${target}`,
         `图标来源：${item.icon_path || '（未设置）'}`,
         item.is_system_protected
-          ? '结论：这是**系统保护项**，界面上不允许选中删除。'
+          ? item.is_third_party_handler
+            ? '结论：这是**第三方扩展**，界面上不允许选中删除。'
+            : '结论：这是**系统保护项**，界面上不允许选中删除。'
           : `结论：可以清理${item.needs_admin ? '，但需要管理员权限' : ''}（删除前程序会自动备份注册表）。`,
       ].join('\n');
     },

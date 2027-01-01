@@ -149,6 +149,26 @@ fn classify_exe_status(exe_path: Option<&str>) -> ExeStatus {
     }
 }
 
+/// 判断文件路径是否位于 Windows 系统目录（%SystemRoot%）下。
+///
+/// 用于区分系统 COM 处理器与第三方右键扩展：只有系统目录里的 DLL 才应标成
+/// “系统保护”，装在 Program Files / 用户目录下的 7-Zip、Bandizip 等属于第三方。
+/// 路径统一小写并按反斜杠比较，避免大小写和正斜杠写法漏判。
+fn is_under_windows_system_dir(path: &str) -> bool {
+    let normalized = path.trim().replace('/', "\\").to_ascii_lowercase();
+    if normalized.is_empty() {
+        return false;
+    }
+    let windows_root = std::env::var("SystemRoot")
+        .or_else(|_| std::env::var("WINDIR"))
+        .unwrap_or_else(|_| r"C:\Windows".to_string());
+    let root = windows_root
+        .trim()
+        .trim_end_matches(['\\', '/'])
+        .to_ascii_lowercase();
+    !root.is_empty() && normalized.starts_with(&format!("{}\\", root))
+}
+
 /// 是否形如 `{90AA3A4E-1CBA-4233-B8BB-535773D48449}` 的 CLSID
 fn looks_like_clsid(value: &str) -> bool {
     let value = value.trim();
@@ -350,8 +370,15 @@ pub struct ContextMenuEntry {
     pub needs_admin: bool,
     /// 是否为系统保护条目（不可选中删除）。
     ///
-    /// COM 处理器默认只读；处理器 DLL 已经不在了的不算保护 —— 那是残留，可以清。
+    /// 系统 COM 处理器与处理器仍存在的第三方 COM 扩展都受保护、不可选中；
+    /// 处理器 DLL 已经不在了的不算保护 —— 那是残留，可以清。
     pub is_system_protected: bool,
+    /// 是否为第三方 COM 扩展（处理器 DLL 存在且不在 Windows 系统目录下）。
+    ///
+    /// 与 is_system_protected 同为只读，只用于界面归类：7-Zip / Bandizip 这类
+    /// 第三方程序注册的右键扩展不能显示成“系统处理器”。
+    #[serde(default)]
+    pub is_third_party_handler: bool,
     /// 风险等级（"safe" | "caution" | "danger"）
     pub risk_level: String,
 }
@@ -628,14 +655,22 @@ impl ContextMenuScanner {
         // 不参与无效统计、不默认勾选 —— 宁可漏报也不给用户一个误删的机会。
         let exe_status = classify_exe_status(exe_path.as_deref());
 
-        // 系统保护判定：COM 处理器默认只读，但**处理器 DLL 已经不在了**的不算 ——
+        // 保护判定：COM 处理器默认只读，但**处理器 DLL 已经不在了**的不算 ——
         // 那正是卸载残留，留着只会让资源管理器每次右键都去找一个不存在的 DLL。
-        let is_system_protected = is_com_handler && exe_status != ExeStatus::Missing;
+        // 处理器仍存在时再区分系统与第三方：DLL 不在 Windows 目录下的（7-Zip / Bandizip 等）
+        // 记为第三方扩展，只影响界面标签；是否允许删除仍由 is_system_protected 统一控制。
+        let is_third_party_handler = is_com_handler
+            && exe_status == ExeStatus::Ok
+            && exe_path
+                .as_deref()
+                .is_some_and(|dll| !is_under_windows_system_dir(dll));
+        let is_system_protected =
+            is_com_handler && exe_status != ExeStatus::Missing && !is_third_party_handler;
 
         // 风险分级
         let risk_level = if is_system_protected {
             "danger".to_string()
-        } else if needs_admin {
+        } else if is_third_party_handler || needs_admin {
             "caution".to_string()
         } else {
             "safe".to_string()
@@ -657,6 +692,7 @@ impl ContextMenuScanner {
             exe_status,
             needs_admin,
             is_system_protected,
+            is_third_party_handler,
             risk_level,
         })
     }
@@ -1099,5 +1135,27 @@ mod tests {
         let system_root = std::env::var("SystemRoot").expect("Windows 一定有 SystemRoot");
         let existing = format!(r"{}\System32\cmd.exe", system_root);
         assert_eq!(classify_exe_status(Some(&existing)), ExeStatus::Ok);
+    }
+
+    #[test]
+    fn distinguishes_system_dlls_from_third_party_handlers() {
+        let system_root = std::env::var("SystemRoot").expect("Windows 一定有 SystemRoot");
+        let system_dll = format!(r"{}\System32\shell32.dll", system_root);
+        assert!(is_under_windows_system_dir(&system_dll));
+        // 大小写与正斜杠写法不能影响判定
+        assert!(is_under_windows_system_dir(
+            &system_dll.replace('\\', "/").to_uppercase()
+        ));
+        // 7-Zip / Bandizip 等第三方扩展装在 Program Files 或自定义目录
+        assert!(!is_under_windows_system_dir(
+            r"C:\Program Files\7-Zip\7-zip.dll"
+        ));
+        assert!(!is_under_windows_system_dir(
+            r"D:\Program Files\Bandizip\Bandizip.dll"
+        ));
+        assert!(!is_under_windows_system_dir(""));
+        // 只是前缀相似的目录不能误判成系统目录
+        let fake_root = format!("{}Extra\\System32\\a.dll", system_root.trim_end_matches('\\'));
+        assert!(!is_under_windows_system_dir(&fake_root));
     }
 }
