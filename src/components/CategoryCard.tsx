@@ -3,7 +3,7 @@
 // 使用虚拟列表优化大量文件的渲染性能
 // ============================================================================
 
-import { useState, useRef, memo, useCallback } from 'react';
+import { useState, useRef, memo, useCallback, useMemo, useDeferredValue, useEffect } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -21,6 +21,13 @@ import { stripWindowsDevicePrefix } from '../utils/searchEngine';
 import type { CategorySelectionState } from '../utils/junkSelection';
 import type { CategoryScanResult, FileInfo } from '../types';
 import { formatSize } from '../utils/format';
+import {
+  estimateRecycleCleanupSeconds,
+  filterRecycleFiles,
+  RECYCLE_BULK_WARNING_THRESHOLD,
+  type RecycleAgeFilter,
+  type RecycleSizeFilter,
+} from '../utils/recycleBin';
 import { useTranslation } from 'react-i18next';
 
 // 微信风格风险等级样式配置
@@ -62,6 +69,8 @@ interface CategoryCardProps {
   isLoadingMore?: boolean;
   /** 非空时禁用该分类的勾选，并在展开区顶部展示原因（如：Windows 更新进行中） */
   lockedHint?: string;
+  /** 回收站分类专属：点击「永久清空回收站」时把全部回收站条目交给父层确认清理 */
+  onEmptyRecycle?: (files: FileInfo[]) => void;
 }
 
 /**
@@ -78,6 +87,7 @@ export function CategoryCard({
   onLoadMore,
   isLoadingMore = false,
   lockedHint,
+  onEmptyRecycle,
 }: CategoryCardProps) {
   const { t: commonT } = useTranslation('common');
   const { t } = useTranslation('junkClean');
@@ -85,6 +95,55 @@ export function CategoryCard({
   const categoryDescription = t(`categories.${category.category}.description`, { defaultValue: category.description });
   const [expanded, setExpanded] = useState(false);
   const parentRef = useRef<HTMLDivElement>(null);
+
+  // ── 回收站专属：筛选与清理前概览 ─────────────────────────────────────────
+  // 只在回收站分类启用；其他分类原样展示全部文件，不受筛选状态影响。
+  const isRecycleCategory = category.category === 'RecycleBin';
+  const [recyclePrefix, setRecyclePrefix] = useState('');
+  // 32 万条记录下输入时过滤较重，用延迟值避免每个按键都同步阻塞输入框
+  const deferredRecyclePrefix = useDeferredValue(recyclePrefix);
+  const [recycleAge, setRecycleAge] = useState<RecycleAgeFilter>('all');
+  const [recycleMinSize, setRecycleMinSize] = useState<RecycleSizeFilter>('all');
+
+  const displayedFiles = useMemo(() => {
+    if (!isRecycleCategory) return category.files;
+    return filterRecycleFiles(category.files, {
+      prefix: deferredRecyclePrefix,
+      age: recycleAge,
+      minSize: recycleMinSize,
+    });
+  }, [category.files, deferredRecyclePrefix, isRecycleCategory, recycleAge, recycleMinSize]);
+
+  const displayedSize = useMemo(
+    () => displayedFiles.reduce((sum, file) => sum + file.size, 0),
+    [displayedFiles],
+  );
+
+  // 清理前先告诉用户最大的几项是谁，避免为了找大文件硬翻列表。
+  // 只维护 3 个槽位而不是全量排序：32 万条时排序会拖慢展开/扫描后的渲染。
+  const topRecycleItems = useMemo(() => {
+    if (!isRecycleCategory) return [];
+    const top: FileInfo[] = [];
+    for (const file of category.files) {
+      let position = top.findIndex((item) => file.size > item.size);
+      if (position === -1) position = top.length;
+      if (position >= 3) continue;
+      top.splice(position, 0, file);
+      if (top.length > 3) top.pop();
+    }
+    return top;
+  }, [category.files, isRecycleCategory]);
+
+  const isBulkRecycle = isRecycleCategory && category.file_count >= RECYCLE_BULK_WARNING_THRESHOLD;
+  const recycleEstimateSeconds = estimateRecycleCleanupSeconds(category.file_count);
+  const hasRecycleFilter = deferredRecyclePrefix.trim() !== ''
+    || recycleAge !== 'all'
+    || recycleMinSize !== 'all';
+
+  // 筛选条件变化后列表长度会变，把滚动位置拉回顶部，避免停在旧列表深处看到空白
+  useEffect(() => {
+    if (parentRef.current) parentRef.current.scrollTop = 0;
+  }, [deferredRecyclePrefix, recycleAge, recycleMinSize]);
 
   const {
     selectedCount,
@@ -94,9 +153,26 @@ export function CategoryCard({
     wholeSelected,
   } = selectionState;
 
+  // 回收站筛选后，分类头的全选/半选必须按当前可见列表计算，
+  // 否则「全选筛选结果」会因为未显示条目没被选中而无法再次取消。
+  const displayedSelectedCount = useMemo(() => {
+    if (!isRecycleCategory) return selectedCount;
+    let count = 0;
+    for (const file of displayedFiles) {
+      if (selectedPaths.has(file.path)) count += 1;
+    }
+    return count;
+  }, [displayedFiles, isRecycleCategory, selectedCount, selectedPaths]);
+  const headerAllSelected = isRecycleCategory
+    ? displayedFiles.length > 0 && displayedSelectedCount === displayedFiles.length
+    : isAllSelected;
+  const headerPartialSelected = isRecycleCategory
+    ? displayedSelectedCount > 0 && !headerAllSelected
+    : isPartialSelected;
+
   // 虚拟列表配置
   const virtualizer = useVirtualizer({
-    count: category.files.length,
+    count: displayedFiles.length,
     getScrollElement: () => parentRef.current,
     estimateSize: () => 44, // 每行高度
     overscan: 10, // 预渲染数量
@@ -112,8 +188,9 @@ export function CategoryCard({
 
   const handleCategoryToggle = useCallback(() => {
     if (!selectable) return;
-    onToggleCategory(category.display_name, category.files, !isAllSelected);
-  }, [category.display_name, category.files, isAllSelected, onToggleCategory, selectable]);
+    // 回收站筛选后只勾选/取消当前可见条目；其他分类仍是整类
+    onToggleCategory(category.display_name, displayedFiles, !headerAllSelected);
+  }, [category.display_name, displayedFiles, headerAllSelected, onToggleCategory, selectable]);
 
   const handleExpand = useCallback(() => {
     setExpanded(prev => !prev);
@@ -139,8 +216,8 @@ export function CategoryCard({
               半选态由组件的 indeterminate 表达，不再自绘"减号"图标；
               input 的 click 已 stopPropagation，不会触发外层卡片的展开/收起 */}
           <Checkbox
-            checked={isAllSelected}
-            indeterminate={isPartialSelected}
+            checked={headerAllSelected}
+            indeterminate={headerPartialSelected}
             disabled={!selectable}
             onClick={(e) => e.stopPropagation()}
             onChange={handleCategoryToggle}
@@ -195,6 +272,121 @@ export function CategoryCard({
             exit={{ height: 0, opacity: 0 }}
             transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
           >
+            {/* 回收站：清理前概览（条目数/占用/最大几项/预估耗时）+ 按条件筛选入口 */}
+            {isRecycleCategory && (
+              <div className="space-y-3 border-b border-[var(--border-muted)] bg-[var(--bg-main)] px-4 py-3">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-muted)]">
+                  <span className="font-medium text-[var(--text-secondary)]">
+                    {t('recycle.countSize', {
+                      count: category.file_count.toLocaleString(),
+                      size: formatSize(category.total_size),
+                    })}
+                  </span>
+                  <span>·</span>
+                  <span>
+                    {recycleEstimateSeconds < 60
+                      ? t('recycle.estimateUnderMinute')
+                      : t('recycle.estimateMinutes', {
+                          minutes: Math.max(1, Math.round(recycleEstimateSeconds / 60)).toLocaleString(),
+                        })}
+                  </span>
+                </div>
+
+                {topRecycleItems.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-muted)]">
+                    <span className="shrink-0 text-[var(--text-faint)]">{t('recycle.topItems')}</span>
+                    {topRecycleItems.map((item, index) => (
+                      <span
+                        key={item.path}
+                        className="max-w-[15rem] truncate"
+                        title={item.original_path ?? item.name}
+                      >
+                        {index + 1}. {item.name} ({formatSize(item.size)})
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {isBulkRecycle && (
+                  <div className="flex items-start gap-2 rounded-lg border border-[var(--color-warning)]/25 bg-[var(--color-warning)]/10 px-3 py-2 text-xs text-[var(--color-warning)]">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {t('recycle.bulkWarning', {
+                        count: category.file_count.toLocaleString(),
+                        size: formatSize(category.total_size),
+                      })}
+                    </span>
+                  </div>
+                )}
+
+                <div className="grid gap-2 sm:grid-cols-3">
+                  <input
+                    type="text"
+                    value={recyclePrefix}
+                    onChange={(event) => setRecyclePrefix(event.target.value)}
+                    placeholder={t('recycleFilter.prefixPlaceholder')}
+                    aria-label={t('recycleFilter.prefixLabel')}
+                    className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none transition-colors placeholder:text-[var(--text-faint)] focus:border-[var(--brand-green)]"
+                  />
+                  <select
+                    value={recycleAge}
+                    onChange={(event) => setRecycleAge(event.target.value as RecycleAgeFilter)}
+                    aria-label={t('recycleFilter.timeLabel')}
+                    className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--brand-green)]"
+                  >
+                    <option value="all">{t('recycleFilter.timeAll')}</option>
+                    <option value="7d">{t('recycleFilter.time7d')}</option>
+                    <option value="30d">{t('recycleFilter.time30d')}</option>
+                    <option value="older">{t('recycleFilter.timeOlder')}</option>
+                  </select>
+                  <select
+                    value={recycleMinSize}
+                    onChange={(event) => setRecycleMinSize(event.target.value as RecycleSizeFilter)}
+                    aria-label={t('recycleFilter.sizeLabel')}
+                    className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--brand-green)]"
+                  >
+                    <option value="all">{t('recycleFilter.sizeAll')}</option>
+                    <option value="10m">{t('recycleFilter.size10m')}</option>
+                    <option value="100m">{t('recycleFilter.size100m')}</option>
+                    <option value="1g">{t('recycleFilter.size1g')}</option>
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+                  <span className="tabular-nums">
+                    {t('recycleFilter.result', {
+                      count: displayedFiles.length.toLocaleString(),
+                      size: formatSize(displayedSize),
+                    })}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {hasRecycleFilter && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRecyclePrefix('');
+                          setRecycleAge('all');
+                          setRecycleMinSize('all');
+                        }}
+                        className="rounded-full border border-[var(--border-default)] px-3 py-1 text-[0.79rem] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)]"
+                      >
+                        {t('recycleFilter.reset')}
+                      </button>
+                    )}
+                    {onEmptyRecycle && (
+                      <button
+                        type="button"
+                        onClick={() => onEmptyRecycle(category.files)}
+                        className="rounded-full border border-[var(--color-danger)]/40 px-3 py-1 text-[0.79rem] font-medium text-[var(--color-danger)] transition-colors hover:bg-[var(--color-danger)]/10"
+                      >
+                        {t('recycle.emptyAll')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* 系统托管的分类：不给删除入口，改为引导系统磁盘清理。
                 这类目录应用内删不掉（权限/占用），而且删掉会让用户失去回退旧版本的能力，
                 所以规范做法是交给 Windows 自带的磁盘清理。 */}
@@ -222,33 +414,39 @@ export function CategoryCard({
               </div>
             )}
 
-            {/* 虚拟列表容器 */}
-            <div ref={parentRef} className="h-64 overflow-auto bg-[var(--bg-main)]">
-              <div style={{ height: `${virtualizer.getTotalSize()}px`, width: '100%', position: 'relative' }}>
-                {virtualizer.getVirtualItems().map((virtualRow) => {
-                  const file = category.files[virtualRow.index];
-                  const isSelected = selectedPaths.has(file.path);
-                  return (
-                      <VirtualFileItem
-                        key={file.path}
-                        file={file}
-                        selected={isSelected}
-                        selectable={selectable}
-                        onToggle={() => onToggleFile(file.path)}
-                        onSearch={() => onSearchFile(file)}
-                      style={{
-                        position: 'absolute',
-                        top: 0,
-                        left: 0,
-                        width: '100%',
-                        height: `${virtualRow.size}px`,
-                        transform: `translateY(${virtualRow.start}px)`,
-                      }}
-                    />
-                  );
-                })}
+            {/* 虚拟列表容器：回收站筛选无匹配时给明确空态，不展示一片空白 */}
+            {displayedFiles.length === 0 && isRecycleCategory ? (
+              <div className="flex h-32 items-center justify-center px-4 text-center text-xs text-[var(--text-faint)]">
+                {t('recycleFilter.noMatch')}
               </div>
-            </div>
+            ) : (
+              <div ref={parentRef} className="h-64 overflow-auto bg-[var(--bg-main)]">
+                <div style={{ height: `${virtualizer.getTotalSize()}px`, width: '100%', position: 'relative' }}>
+                  {virtualizer.getVirtualItems().map((virtualRow) => {
+                    const file = displayedFiles[virtualRow.index];
+                    const isSelected = selectedPaths.has(file.path);
+                    return (
+                        <VirtualFileItem
+                          key={file.path}
+                          file={file}
+                          selected={isSelected}
+                          selectable={selectable}
+                          onToggle={() => onToggleFile(file.path)}
+                          onSearch={() => onSearchFile(file)}
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          left: 0,
+                          width: '100%',
+                          height: `${virtualRow.size}px`,
+                          transform: `translateY(${virtualRow.start}px)`,
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             {hasMore && onLoadMore && (
               <div className="px-5 py-2.5 border-t border-[var(--border-color)] flex justify-center">
                 <button

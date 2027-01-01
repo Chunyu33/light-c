@@ -39,6 +39,33 @@
     "outerStages": "並列以外",
     "emitWait": "進捗通知の待ち時間 合計 {{time}}s"
   },
+  "recycle": {
+    "countSize": "{{count}} 件、合計 {{size}}",
+    "topItems": "サイズ上位:",
+    "estimateUnderMinute": "推定所要時間: 1 分未満",
+    "estimateMinutes": "推定所要時間: 約 {{minutes}} 分",
+    "bulkWarning": "ごみ箱の項目が多いため（{{count}} 件、{{size}}）、1 件ずつ削除すると時間がかかる場合があります。先に絞り込むか分割して整理してください。",
+    "emptyAll": "ごみ箱を完全に空にする"
+  },
+  "recycleFilter": {
+    "prefixLabel": "元のパス前方一致で絞り込み",
+    "prefixPlaceholder": "元のパスの先頭、例: D:\\projects",
+    "timeLabel": "削除日時で絞り込み",
+    "timeAll": "すべての期間",
+    "time7d": "過去 7 日以内に削除",
+    "time30d": "過去 30 日以内に削除",
+    "timeOlder": "30 日より前に削除",
+    "sizeLabel": "サイズで絞り込み",
+    "sizeAll": "すべてのサイズ",
+    "size10m": "≥ 10 MB",
+    "size100m": "≥ 100 MB",
+    "size1g": "≥ 1 GB",
+    "result": "絞り込み結果: {{count}} 件 · {{size}}",
+    "reset": "絞り込みを解除",
+    "noMatch": "現在の条件に一致するごみ箱の項目はありません"
+  },
+  "confirmRecycleWarning": "ごみ箱の項目は完全に削除され、元に戻せません。",
+  "confirmRecycleBulkWarning": "ごみ箱の項目 {{count}} 件（{{size}}）を完全に削除します。元に戻せず、数分かかる場合があります。進捗パネルから停止できます。",
   "deleteProgress": {
     "preparing": "クリーンタスクを準備中",
     "cleaning": "ジャンクファイルをクリーン中",
@@ -47,7 +74,9 @@
     "failedLabel": "失敗",
     "speedLabel": "速度",
     "remainingLabel": "残り時間",
-    "doNotClose": "ウィンドウを閉じないでください。クリーン完了後も他の機能を使用できます。"
+    "doNotClose": "ウィンドウを閉じないでください。クリーン完了後も他の機能を使用できます。",
+    "stop": "整理を停止",
+    "stopping": "停止中…"
   },
   "verification": {
     "title": "クリーン完了、最新結果を同期中",
@@ -76,7 +105,10 @@
     "logFailed": "クリーン完了、ただしログの記録に失敗",
     "loadDeepPageFailed": "ディープスキャン結果の読み込みに失敗しました",
     "openSearchFailed": "検索を開けませんでした",
-    "invalidPath": "不正なパスが検出されたため、クリーンをキャンセルしました。再スキャンしてください。"
+    "invalidPath": "不正なパスが検出されたため、クリーンをキャンセルしました。再スキャンしてください。",
+    "cleanStopped": "整理を停止しました",
+    "cleanStoppedDesc": "{{success}} 件を処理し、{{failed}} 件失敗しました。残りの項目は再スキャン後に続けて整理できます。",
+    "stopFailed": "整理の停止に失敗しました"
   },
   "updateLocked": {
     "trusted_installer": "Windows Update をインストール中です。完了するまで更新キャッシュのクリーンを一時停止します。",

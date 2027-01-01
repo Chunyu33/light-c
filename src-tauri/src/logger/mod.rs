@@ -544,3 +544,41 @@ pub fn init_logger(app_data_dir: &Path) {
 pub fn get_logger() -> Option<&'static CleanupLogger> {
     CLEANUP_LOGGER.get()
 }
+
+// ============================================================================
+// 运行时操作日志（排查长操作卡死）
+// ============================================================================
+
+/// 向 `logs/cleanup_runtime.log` 追加一条运行日志并立即刷盘。
+///
+/// 清理历史 JSON 要等整个删除流程结束才写盘；回收站这类可能耗时数分钟的操作
+/// 一旦卡住，日志里什么都看不到。这里在开始/阶段/结束时同步落一条，
+/// 失败只打 warn，不影响清理本身。
+pub fn append_runtime_log(message: &str) {
+    let log_dir = crate::data_dir::get_data_dir().join("logs");
+    if let Err(error) = fs::create_dir_all(&log_dir) {
+        warn!("创建运行时日志目录失败: {}", error);
+        return;
+    }
+    let log_path = log_dir.join("cleanup_runtime.log");
+    let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    else {
+        warn!("打开运行时日志失败: {}", log_path.display());
+        return;
+    };
+    use std::io::Write;
+    let line = format!(
+        "[{}] {}\n",
+        Local::now().format("%Y-%m-%d %H:%M:%S"),
+        message
+    );
+    if let Err(error) = file
+        .write_all(line.as_bytes())
+        .and_then(|_| file.sync_data())
+    {
+        warn!("写入运行时日志失败: {}", error);
+    }
+}

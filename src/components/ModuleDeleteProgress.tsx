@@ -60,6 +60,14 @@ interface ModuleDeleteProgressProps {
   hint?: string;
   /** 呈现形态，见文件头说明。默认 block。 */
   variant?: 'block' | 'floating';
+  /** 可选的停止入口：传入后在块形态底部显示取消按钮（长删除任务用）。 */
+  onCancel?: () => void;
+  /** 取消按钮文案（如「停止清理」） */
+  cancelLabel?: string;
+  /** 已点击取消后按钮显示的文案（如「正在停止…」） */
+  cancellingLabel?: string;
+  /** 是否已发出取消请求；为 true 时禁用按钮避免重复点击 */
+  cancelling?: boolean;
 }
 
 export function ModuleDeleteProgress({
@@ -69,6 +77,10 @@ export function ModuleDeleteProgress({
   details = [],
   hint,
   variant = 'block',
+  onCancel,
+  cancelLabel,
+  cancellingLabel,
+  cancelling = false,
 }: ModuleDeleteProgressProps) {
   const hasPercent = typeof percent === 'number';
   // 悬浮形态（删自己挑的那几条）保留危险色 —— 那个位置要的是"注意，正在永久删除"；
@@ -136,6 +148,20 @@ export function ModuleDeleteProgress({
               <p className="mt-1 text-base font-bold text-[var(--fg-primary)] tabular-nums">{item.value}</p>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* 长删除任务（如大批量回收站条目）给一个明确的停止入口，不再只能干等 */}
+      {onCancel && (
+        <div className="mt-6 flex justify-center">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={cancelling}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-default)] px-4 py-2 text-sm text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {cancelling ? (cancellingLabel ?? cancelLabel) : cancelLabel}
+          </button>
         </div>
       )}
     </StatePanel>

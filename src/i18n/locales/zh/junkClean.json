@@ -39,6 +39,33 @@
     "outerStages": "并行之外",
     "emitWait": "进度上报累计等待 {{time}}s"
   },
+  "recycle": {
+    "countSize": "共 {{count}} 项，占用 {{size}}",
+    "topItems": "占用最大：",
+    "estimateUnderMinute": "预计耗时不到 1 分钟",
+    "estimateMinutes": "预计耗时约 {{minutes}} 分钟",
+    "bulkWarning": "回收站条目较多（{{count}} 项，占用 {{size}}），逐项永久删除可能需要较长时间，可先筛选后分批清理。",
+    "emptyAll": "永久清空回收站"
+  },
+  "recycleFilter": {
+    "prefixLabel": "按原路径前缀筛选",
+    "prefixPlaceholder": "原路径前缀，如 D:\\projects",
+    "timeLabel": "按删除时间筛选",
+    "timeAll": "全部时间",
+    "time7d": "最近 7 天删除",
+    "time30d": "最近 30 天删除",
+    "timeOlder": "30 天前删除",
+    "sizeLabel": "按大小筛选",
+    "sizeAll": "全部大小",
+    "size10m": "≥ 10 MB",
+    "size100m": "≥ 100 MB",
+    "size1g": "≥ 1 GB",
+    "result": "筛选结果：{{count}} 项 · {{size}}",
+    "reset": "清除筛选",
+    "noMatch": "当前筛选条件下没有回收站条目"
+  },
+  "confirmRecycleWarning": "回收站条目将被永久删除，不可恢复。",
+  "confirmRecycleBulkWarning": "将永久删除回收站条目 {{count}} 项（{{size}}），不可恢复，可能需要数分钟；可在进度面板中点击停止。",
   "deleteProgress": {
     "preparing": "正在准备清理任务",
     "cleaning": "正在清理垃圾文件",
@@ -47,7 +74,9 @@
     "failedLabel": "失败",
     "speedLabel": "速度",
     "remainingLabel": "预计剩余",
-    "doNotClose": "请勿关闭窗口，清理完成后可继续使用其他功能"
+    "doNotClose": "请勿关闭窗口，清理完成后可继续使用其他功能",
+    "stop": "停止清理",
+    "stopping": "正在停止…"
   },
   "verification": {
     "title": "清理已完成，正在同步最新结果",
@@ -76,7 +105,10 @@
     "logFailed": "清理完成，但日志记录失败",
     "loadDeepPageFailed": "加载深度扫描结果失败",
     "openSearchFailed": "打开搜索失败",
-    "invalidPath": "检测到异常路径，已取消本次清理，请重新扫描。"
+    "invalidPath": "检测到异常路径，已取消本次清理，请重新扫描。",
+    "cleanStopped": "已停止清理",
+    "cleanStoppedDesc": "已成功处理 {{success}} 项，失败 {{failed}} 项；剩余条目可重新扫描后继续清理。",
+    "stopFailed": "停止清理失败"
   },
   "updateLocked": {
     "trusted_installer": "Windows 更新正在安装，已暂停清理更新缓存，请等更新结束后重新扫描。",

@@ -9,7 +9,17 @@ use crate::cleaner::{
 use crate::scanner::{deep_junk, DeleteResult};
 use log::info;
 use serde::Deserialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter};
+
+/// 当前删除任务的取消标记：前端调用 cancel_delete 置位，删除循环在条目之间检查。
+static DELETE_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+/// 请求停止正在进行的删除（已处理的条目结果仍会正常返回）。
+#[tauri::command]
+pub fn cancel_delete() {
+    DELETE_CANCELLED.store(true, Ordering::SeqCst);
+}
 
 /// 将删除进度发送给前端；事件失败不应中断实际删除任务。
 fn emit_delete_progress(app: &AppHandle, progress: EnhancedDeleteProgress) {
@@ -91,24 +101,35 @@ pub async fn enhanced_delete_files(
     paths: Vec<String>,
 ) -> Result<EnhancedDeleteResult, String> {
     validate_delete_paths(&paths)?;
+    DELETE_CANCELLED.store(false, Ordering::SeqCst);
     info!("增强删除: 开始删除 {} 个文件", paths.len());
+    crate::logger::append_runtime_log(&format!("增强删除开始: {} 项", paths.len()));
     emit_delete_preparing(&app, paths.len());
 
     let progress_app = app.clone();
     let result = tokio::task::spawn_blocking(move || {
         let engine = EnhancedDeleteEngine::new();
-        engine.delete_files_with_progress(&paths, |progress| {
-            emit_delete_progress(&progress_app, progress);
-        })
+        engine.delete_files_with_progress_cancellable(
+            &paths,
+            |progress| {
+                emit_delete_progress(&progress_app, progress);
+            },
+            || DELETE_CANCELLED.load(Ordering::SeqCst),
+        )
     })
     .await
     .map_err(|e| format!("删除任务失败: {}", e))?;
 
+    crate::logger::append_runtime_log(&format!(
+        "增强删除结束: 成功 {}，失败 {}，取消={}",
+        result.success_count, result.failed_count, result.cancelled
+    ));
     info!(
-        "增强删除完成: 成功 {}, 失败 {}, 待重启 {}, 释放 {} 字节",
+        "增强删除完成: 成功 {}, 失败 {}, 待重启 {}, 取消 {}, 释放 {} 字节",
         result.success_count,
         result.failed_count,
         result.reboot_pending_count,
+        result.cancelled,
         result.freed_physical_size
     );
 
@@ -163,6 +184,8 @@ pub async fn delete_deep_junk_files(
     }
 
     info!("深度垃圾清理: 开始删除 {} 个文件", paths.len());
+    crate::logger::append_runtime_log(&format!("深度垃圾清理开始: {} 项", paths.len()));
+    DELETE_CANCELLED.store(false, Ordering::SeqCst);
     emit_delete_preparing(&app, paths.len());
     let progress_app = app.clone();
     let mut result = tokio::task::spawn_blocking(move || {
@@ -170,20 +193,29 @@ pub async fn delete_deep_junk_files(
         // 启用提权删除（icacls）以清理普通权限无法删除的顽固缓存文件，
         // 仅对 SAFE_OWNERSHIP_PATHS 覆盖的目录生效，不影响其他删除入口。
         let engine = EnhancedDeleteEngine::new().with_take_ownership(true);
-        engine.delete_files_with_progress(&paths, |progress| {
-            emit_delete_progress(&progress_app, progress);
-        })
+        engine.delete_files_with_progress_cancellable(
+            &paths,
+            |progress| {
+                emit_delete_progress(&progress_app, progress);
+            },
+            || DELETE_CANCELLED.load(Ordering::SeqCst),
+        )
     })
     .await
     .map_err(|error| format!("深度垃圾删除任务失败: {}", error))?;
 
     result.warning = degraded_warning;
 
+    crate::logger::append_runtime_log(&format!(
+        "深度垃圾清理结束: 成功 {}，失败 {}，取消={}",
+        result.success_count, result.failed_count, result.cancelled
+    ));
     info!(
-        "深度垃圾清理完成: 成功 {}, 失败 {}, 待重启 {}, 释放 {} 字节",
+        "深度垃圾清理完成: 成功 {}, 失败 {}, 待重启 {}, 取消 {}, 释放 {} 字节",
         result.success_count,
         result.failed_count,
         result.reboot_pending_count,
+        result.cancelled,
         result.freed_physical_size
     );
     Ok(result)

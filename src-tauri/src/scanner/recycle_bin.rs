@@ -42,28 +42,82 @@ pub fn scan_current_user(category: &JunkCategory, result: &mut CategoryScanResul
     }
 }
 
+/// 当前用户回收站条目的实际文件路径。
+///
+/// 回收站条目由 `$R<id>` 数据与 `$I<id>` 元数据成对组成，删除指定条目必须
+/// 同时处理这两个文件，否则会留下 Explorer 无法展示的孤儿元数据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecycleItemPaths {
+    /// `$R<id>` 数据路径
+    pub data_path: PathBuf,
+    /// `$I<id>` 元数据路径
+    pub metadata_path: PathBuf,
+    /// 所属驱动器根路径（如 `D:\`）
+    pub drive_root: String,
+}
+
 /// 校验路径是否属于当前用户可操作的回收站数据文件。
 pub fn is_current_user_entry_path(path: &str) -> bool {
+    resolve_current_user_item(path).is_some()
+}
+
+/// 解析当前用户回收站条目路径，返回 `$R` 与配对的 `$I` 路径。
+///
+/// 只接受 `X:\$Recycle.Bin\<当前用户SID>\$R<id>` 这一层的顶层条目：
+/// 拒绝更深层路径、相对路径和其他用户的回收站，解析失败直接返回 None，
+/// 调用方必须拒绝删除而不是猜测。
+pub(crate) fn resolve_current_user_item(path: &str) -> Option<RecycleItemPaths> {
     #[cfg(windows)]
     {
-        let Some(user_sid) = current_user_sid() else {
-            return false;
-        };
-        let normalized = path.replace('/', "\\").to_ascii_lowercase();
-        let marker = format!("\\$recycle.bin\\{}\\$r", user_sid.to_ascii_lowercase());
-        return normalized.contains(&marker) && normalized.len() > marker.len();
+        let user_sid = current_user_sid()?;
+        resolve_item_with_sid(path, &user_sid)
     }
-
     #[cfg(not(windows))]
     {
         let _ = path;
-        false
+        None
     }
+}
+
+/// 纯路径解析核心：传入 SID 便于单测，不依赖注册表或真实磁盘结构。
+fn resolve_item_with_sid(path: &str, user_sid: &str) -> Option<RecycleItemPaths> {
+    let normalized_slashed = path.trim().replace('/', "\\");
+    let bytes = normalized_slashed.as_bytes();
+    if bytes.len() < 4 || bytes[1] != b':' || !bytes[0].is_ascii_alphabetic() {
+        return None;
+    }
+    let drive_letter = (bytes[0] as char).to_ascii_uppercase();
+    let lower = normalized_slashed.to_ascii_lowercase();
+    let prefix = format!(
+        "{}:\\$recycle.bin\\{}\\",
+        (bytes[0] as char).to_ascii_lowercase(),
+        user_sid.to_ascii_lowercase()
+    );
+    // 只放行当前用户 SID 目录下的顶层条目，且必须以 $R 开头、不能再带子路径
+    let rest = lower.strip_prefix(&prefix)?;
+    if !rest.starts_with("$r") || rest.len() <= 2 || rest.contains('\\') {
+        return None;
+    }
+
+    let data_path = PathBuf::from(&normalized_slashed);
+    let file_name = data_path.file_name()?.to_str()?;
+    if !(file_name.starts_with("$R") || file_name.starts_with("$r")) || file_name.len() <= 2 {
+        return None;
+    }
+    // 后缀原样保留（$R 与 $I 的主体部分大小写一致，NTFS 本身大小写不敏感）
+    let metadata_path = data_path
+        .parent()?
+        .join(format!("$I{}", &file_name[2..]));
+    Some(RecycleItemPaths {
+        data_path,
+        metadata_path,
+        drive_root: format!("{}:\\", drive_letter),
+    })
 }
 
 #[cfg(windows)]
 fn get_drive_letters() -> Vec<char> {
-    // 只枚举当前存在的盘符，避免把未挂载卷传给 Shell API。
+    // 只枚举当前存在的盘符，避免对未挂载卷做无谓的回收站目录枚举。
     ('A'..='Z')
         .filter(|letter| {
             let root = format!("{}:\\", letter);
@@ -202,7 +256,50 @@ fn parse_metadata_bytes(bytes: &[u8]) -> Option<(u64, String, i64)> {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::parse_metadata_bytes;
+    use super::{parse_metadata_bytes, resolve_item_with_sid};
+
+    const SID: &str = "S-1-5-21-1000-2000-3000-1001";
+
+    #[test]
+    fn resolves_item_paths_for_current_user_sid() {
+        let path = format!(r"D:\$Recycle.Bin\{}\$RABC123.txt", SID);
+        let resolved = resolve_item_with_sid(&path, SID).expect("应解析出 $R/$I 配对路径");
+        assert_eq!(resolved.data_path, std::path::PathBuf::from(&path));
+        assert_eq!(
+            resolved.metadata_path,
+            std::path::PathBuf::from(format!(r"D:\$Recycle.Bin\{}\$IABC123.txt", SID))
+        );
+        assert_eq!(resolved.drive_root, r"D:\");
+    }
+
+    #[test]
+    fn rejects_other_users_and_nested_recycle_paths() {
+        // 其他用户的 SID 目录不属于当前用户，不能放行
+        assert!(resolve_item_with_sid(
+            r"D:\$Recycle.Bin\S-1-5-21-9-9-9-9\$RABC.txt",
+            SID
+        )
+        .is_none());
+        // 不允许条目里再往里钻子路径，否则校验会被前缀绕过
+        assert!(resolve_item_with_sid(
+            &format!(r"D:\$Recycle.Bin\{}\$RABC\child.txt", SID),
+            SID
+        )
+        .is_none());
+        // 非 $R 前缀、缺少主体、缺盘符一律拒绝
+        assert!(resolve_item_with_sid(
+            &format!(r"D:\$Recycle.Bin\{}\$IABC.txt", SID),
+            SID
+        )
+        .is_none());
+        assert!(resolve_item_with_sid(
+            &format!(r"D:\$Recycle.Bin\{}\$R", SID),
+            SID
+        )
+        .is_none());
+        assert!(resolve_item_with_sid(r"relative\path\$RABC", SID).is_none());
+    }
+
 
     #[test]
     fn parses_v2_metadata_path_without_length_prefix() {

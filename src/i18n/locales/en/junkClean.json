@@ -39,6 +39,33 @@
     "outerStages": "Outside drives",
     "emitWait": "Progress reporting waited {{time}}s"
   },
+  "recycle": {
+    "countSize": "{{count}} items, {{size}} total",
+    "topItems": "Largest items:",
+    "estimateUnderMinute": "Estimated time: under 1 minute",
+    "estimateMinutes": "Estimated time: about {{minutes}} min",
+    "bulkWarning": "Large recycle bin ({{count}} items, {{size}}). Deleting them one by one may take a long time; filter first or clean in batches.",
+    "emptyAll": "Empty recycle bin permanently"
+  },
+  "recycleFilter": {
+    "prefixLabel": "Filter by original path prefix",
+    "prefixPlaceholder": "Original path prefix, e.g. D:\\projects",
+    "timeLabel": "Filter by deletion time",
+    "timeAll": "Any time",
+    "time7d": "Deleted in last 7 days",
+    "time30d": "Deleted in last 30 days",
+    "timeOlder": "Deleted over 30 days ago",
+    "sizeLabel": "Filter by size",
+    "sizeAll": "Any size",
+    "size10m": "≥ 10 MB",
+    "size100m": "≥ 100 MB",
+    "size1g": "≥ 1 GB",
+    "result": "Matched: {{count}} items · {{size}}",
+    "reset": "Clear filters",
+    "noMatch": "No recycle bin items match the current filters"
+  },
+  "confirmRecycleWarning": "Recycle bin items will be permanently deleted and cannot be recovered.",
+  "confirmRecycleBulkWarning": "{{count}} recycle bin items ({{size}}) will be permanently deleted. This cannot be undone and may take several minutes. You can stop it from the progress panel.",
   "deleteProgress": {
     "preparing": "Preparing cleanup tasks",
     "cleaning": "Cleaning junk files",
@@ -47,7 +74,9 @@
     "failedLabel": "Failed",
     "speedLabel": "Speed",
     "remainingLabel": "Remaining",
-    "doNotClose": "Do not close the window. You can continue using other features after cleaning."
+    "doNotClose": "Do not close the window. You can continue using other features after cleaning.",
+    "stop": "Stop cleanup",
+    "stopping": "Stopping…"
   },
   "verification": {
     "title": "Cleanup complete, syncing latest results",
@@ -76,7 +105,10 @@
     "logFailed": "Cleanup done, but log recording failed",
     "loadDeepPageFailed": "Failed to load deep scan results",
     "openSearchFailed": "Failed to open search",
-    "invalidPath": "An invalid path was detected. Cleanup was cancelled. Please re-scan."
+    "invalidPath": "An invalid path was detected. Cleanup was cancelled. Please re-scan.",
+    "cleanStopped": "Cleanup stopped",
+    "cleanStoppedDesc": "Processed {{success}} items successfully, {{failed}} failed. Re-scan to continue with the remaining items.",
+    "stopFailed": "Failed to stop cleanup"
   },
   "updateLocked": {
     "trusted_installer": "Windows Update is installing. Cleaning update caches is paused until the update finishes.",

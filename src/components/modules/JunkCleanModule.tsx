@@ -25,6 +25,7 @@ import { useToast } from '../Toast';
 import { useModuleDashboard } from '../../contexts/DashboardContext';
 import {
   cancelDeepJunkScan,
+  cancelDelete,
   deleteDeepJunkFiles,
   enhancedDeleteFiles,
   getDeepJunkCategoryPage,
@@ -46,6 +47,7 @@ import {
   isPagedCategory,
 } from '../../utils/junkSelection';
 import { openSearchUrl } from '../../utils/searchEngine';
+import { RECYCLE_BULK_WARNING_THRESHOLD } from '../../utils/recycleBin';
 import type {
   CategoryScanResult,
   DeepJunkScanResult,
@@ -212,6 +214,8 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteProgress, setDeleteProgress] = useState<EnhancedDeleteProgress | null>(null);
+  // 已点击「停止清理」后禁用按钮，避免重复发取消请求
+  const [deleteCancelRequested, setDeleteCancelRequested] = useState(false);
   // 深度分类首屏分页展示，但分类勾选必须保留“整类清理”的明确语义。
   const [selectedCategoryNames, setSelectedCategoryNames] = useState<Set<string>>(new Set());
   const [deepScanEnabled, setDeepScanEnabled] = useState(loadDeepScanPreference);
@@ -388,6 +392,22 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
   const selectedSize = selectionStats.size;
   const selectedFileCount = selectionStats.count;
 
+  /** 选中项里的回收站条目：确认框据此提示「不可恢复」与大批量耗时风险。 */
+  const selectedRecycleStats = useMemo(() => {
+    if (!scanResult) return { count: 0, size: 0 };
+    const recycleCategory = scanResult.categories.find((category) => category.category === 'RecycleBin');
+    if (!recycleCategory) return { count: 0, size: 0 };
+    let count = 0;
+    let size = 0;
+    for (const file of recycleCategory.files) {
+      if (selectedPaths.has(file.path)) {
+        count += 1;
+        size += file.size;
+      }
+    }
+    return { count, size };
+  }, [scanResult, selectedPaths]);
+
   const fullySelectedDeepCategoryNames = useMemo(() => (
     scanMode === 'deep' ? Array.from(selectedCategoryNames) : []
   ), [scanMode, selectedCategoryNames]);
@@ -539,6 +559,7 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
       freed_physical_size: 0,
       elapsed_ms: 0,
     });
+    setDeleteCancelRequested(false);
     setIsDeleting(true);
     try {
       const paths = targetPaths;
@@ -582,7 +603,17 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
       updateModuleState('junk', { status: 'done', fileCount: 0, totalSize: 0, error: null });
       triggerHealthRefresh();
 
-      if (result.success_count > 0) {
+      if (result.cancelled) {
+        // 用户主动停止：已处理的条目仍然生效，提示成功/失败数量，剩余条目需重新扫描后继续。
+        showToast({
+          type: 'info',
+          title: t('toast.cleanStopped'),
+          description: t('toast.cleanStoppedDesc', {
+            success: result.success_count.toLocaleString(),
+            failed: result.failed_count.toLocaleString(),
+          }),
+        });
+      } else if (result.success_count > 0) {
         // 后端 summary_message 固定为中文，因此使用结构化结果在前端生成当前语言的摘要。
         const releasedText = result.freed_physical_size > 0
           ? i18n.t('freedSize', { ns: 'common', size: formatSize(result.freed_physical_size) })
@@ -669,10 +700,29 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
     } finally {
       setIsDeleting(false);
       setDeleteProgress(null);
+      setDeleteCancelRequested(false);
       // 与上面的置位配对，退出时务必恢复，否则之后再也扫不了。
       scanningRef.current = false;
     }
   }, [deepScanResult, scanResult, excludedDeepPaths, fullySelectedDeepCategoryNames, scanMode, selectedFileCount, selectedPaths, selectedCategoryNames, showToast, t, triggerHealthRefresh, updateModuleState]);
+
+  /** 回收站「永久清空」：只勾选回收站全部条目并打开确认框，不连带其它已选分类。 */
+  const handleEmptyRecycle = useCallback((files: FileInfo[]) => {
+    setSelectedPaths(new Set(files.map((file) => file.path)));
+    setSelectedCategoryNames(new Set());
+    setShowDeleteConfirm(true);
+  }, []);
+
+  /** 请求后端停止删除：后端在条目之间检查标记，已处理的条目仍然生效。 */
+  const handleCancelDelete = useCallback(() => {
+    if (deleteCancelRequested) return;
+    setDeleteCancelRequested(true);
+    cancelDelete().catch((error) => {
+      console.error('停止清理失败:', error);
+      setDeleteCancelRequested(false);
+      showToast({ type: 'error', title: t('toast.stopFailed'), description: String(error) });
+    });
+  }, [deleteCancelRequested, showToast, t]);
 
   // 垃圾文件默认使用完整路径搜索，回收站条目则搜索原始路径，避免把内部 $R 文件名交给搜索引擎。
   const handleSearchFile = useCallback(async (file: FileInfo) => {
@@ -855,7 +905,16 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
         isOpen={showDeleteConfirm}
         title={t('confirmTitle')}
         description={t('confirmDesc', { count: selectedFileCount.toLocaleString(), size: formatSize(selectedSize) })}
-        warning={i18n.t('disclaimer', { ns: 'common' })}
+        warning={
+          selectedRecycleStats.count > 0
+            ? `${selectedRecycleStats.count >= RECYCLE_BULK_WARNING_THRESHOLD
+                ? t('confirmRecycleBulkWarning', {
+                    count: selectedRecycleStats.count.toLocaleString(),
+                    size: formatSize(selectedRecycleStats.size),
+                  })
+                : t('confirmRecycleWarning')} ${i18n.t('disclaimer', { ns: 'common' })}`
+            : i18n.t('disclaimer', { ns: 'common' })
+        }
         confirmText={t('confirmTitle')}
         cancelText={i18n.t('cancel', { ns: 'common' })}
         onConfirm={() => {
@@ -937,6 +996,10 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
                 },
               ]}
               hint={t('deleteProgress.doNotClose')}
+              onCancel={handleCancelDelete}
+              cancelLabel={t('deleteProgress.stop')}
+              cancellingLabel={t('deleteProgress.stopping')}
+              cancelling={deleteCancelRequested}
             />
           )}
 
@@ -1044,6 +1107,9 @@ export function JunkCleanModule({ isPageActive = true }: ModuleRenderProps) {
                     onToggleFile={toggleFileSelection}
                     onToggleCategory={toggleCategorySelection}
                     onSearchFile={handleSearchFile}
+                    onEmptyRecycle={
+                      category.category === 'RecycleBin' ? handleEmptyRecycle : undefined
+                    }
                     hasMore={scanMode === 'deep' && isPagedCategory(category)}
                     onLoadMore={() => handleLoadMoreDeepCategory(category.display_name)}
                     isLoadingMore={loadingDeepCategory === category.display_name}

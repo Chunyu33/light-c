@@ -147,6 +147,7 @@ pub fn run() {
             // 增强删除
             enhanced_delete_files,
             delete_deep_junk_files,
+            cancel_delete,
             get_physical_size,
             check_admin_for_path,
             // 永久删除（深度清理）

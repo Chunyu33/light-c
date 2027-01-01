@@ -12,7 +12,7 @@
 // - 详细的删除结果反馈，包括跳过原因
 // ============================================================================
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 #[cfg(windows)]
@@ -43,11 +43,6 @@ pub(crate) mod windows_api {
     pub const FILE_ATTRIBUTE_READONLY: u32 = 0x00000001;
     pub const FILE_ATTRIBUTE_HIDDEN: u32 = 0x00000002;
     pub const FILE_ATTRIBUTE_SYSTEM: u32 = 0x00000004;
-
-    // SHEmptyRecycleBin 标志
-    pub const SHERB_NOCONFIRMATION: u32 = 0x00000001;
-    pub const SHERB_NOPROGRESSUI: u32 = 0x00000002;
-    pub const SHERB_NOSOUND: u32 = 0x00000004;
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -84,20 +79,6 @@ pub(crate) mod windows_api {
             lpNumberOfFreeClusters: *mut u32,
             lpTotalNumberOfClusters: *mut u32,
         ) -> i32;
-    }
-
-    #[link(name = "shell32")]
-    extern "system" {
-        /// 清空回收站（Windows Shell API）
-        ///
-        /// # 参数
-        /// - hwnd: 父窗口句柄，通常为 null
-        /// - pszRootPath: 指定驱动器根路径，null 表示清空所有驱动器的回收站
-        /// - dwFlags: 控制标志，组合使用 SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND
-        ///
-        /// # 返回值
-        /// S_OK (0) 表示成功，否则为 HRESULT 错误码
-        pub fn SHEmptyRecycleBinW(hwnd: *const u16, pszRootPath: *const u16, dwFlags: u32) -> i32;
     }
 
     /// 将 Rust 字符串转换为 Windows 宽字符串
@@ -193,42 +174,6 @@ pub(crate) mod windows_api {
         }
     }
 
-    /// 使用 Windows Shell API 清空回收站
-    ///
-    /// 这是清空回收站的正确方式，无需 SYSTEM 权限即可操作。
-    /// 直接删除 C:\$Recycle.Bin 下的文件会被系统拒绝（需要 SYSTEM 权限），
-    /// 也会留下元数据残留。而 SHEmptyRecycleBinW 走的是 Shell 标准流程。
-    ///
-    /// # 参数
-    /// - drive_root: 指定清空某个驱动器的回收站，传 None 清空所有驱动器
-    pub fn empty_recycle_bin(drive_root: Option<&str>) -> Result<(), String> {
-        let root_wide: Vec<u16>;
-        let root_ptr: *const u16;
-
-        if let Some(root) = drive_root {
-            root_wide = to_wide_string(root);
-            root_ptr = root_wide.as_ptr();
-        } else {
-            root_ptr = std::ptr::null();
-        }
-
-        let flags = SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND;
-
-        // HRESULT 白名单：
-        // S_OK (0) — 清空成功
-        // E_INVALIDARG (0x80070057) — 回收站原本就为空，也视为成功
-        const S_OK: i32 = 0;
-        const E_INVALIDARG: i32 = -2147024809i32;
-
-        unsafe {
-            let hresult = SHEmptyRecycleBinW(std::ptr::null(), root_ptr, flags);
-            if hresult == S_OK || hresult == E_INVALIDARG {
-                Ok(())
-            } else {
-                Err(format!("清空回收站失败，HRESULT: 0x{:08X}", hresult as u32))
-            }
-        }
-    }
 }
 
 // ============================================================================
@@ -322,6 +267,9 @@ pub struct EnhancedDeleteResult {
     pub summary_message: String,
     /// 清理过程的警告提示（如深度扫描会话过期导致的降级），正常删除时为 None。
     pub warning: Option<String>,
+    /// 是否因用户点击取消而提前结束（已处理部分的结果依然有效）。
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 /// 增强删除过程的批量进度。
@@ -351,6 +299,11 @@ pub struct EnhancedDeleteProgress {
 const DELETE_PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 /// 常规批量进度间隔，避免每个文件发送 IPC 事件造成额外开销。
 const DELETE_PROGRESS_BATCH_SIZE: usize = 500;
+/// 成功条目的明细最多回传多少条。
+///
+/// 回收站几十万项时逐条回传 FileDeleteResult（再被前端映射写清理日志）会把 IPC 和
+/// 主线程拖死；统计数字仍然全量准确，失败明细全部保留，只截断成功条目的明细。
+const MAX_DETAILED_SUCCESS_RESULTS: usize = 2000;
 
 impl EnhancedDeleteResult {
     pub fn new() -> Self {
@@ -365,6 +318,7 @@ impl EnhancedDeleteResult {
             needs_reboot: false,
             summary_message: String::new(),
             warning: None,
+            cancelled: false,
         }
     }
 
@@ -386,7 +340,7 @@ impl EnhancedDeleteResult {
             }
         }
 
-        // 跳过部分不能统一描述为“系统占用”，回收站 Shell API 失败和权限问题也会进入这里。
+        // 跳过部分不能统一描述为“系统占用”，回收站条目删除失败和权限问题也会进入这里。
         if self.skipped_size > 0 {
             if skipped_mb >= 1.0 {
                 parts.push(format!("{:.1} MB 跳过", skipped_mb));
@@ -558,10 +512,27 @@ impl EnhancedDeleteEngine {
     pub fn delete_files_with_progress<F>(
         &self,
         paths: &[String],
-        mut on_progress: F,
+        on_progress: F,
     ) -> EnhancedDeleteResult
     where
         F: FnMut(EnhancedDeleteProgress),
+    {
+        self.delete_files_with_progress_cancellable(paths, on_progress, || false)
+    }
+
+    /// 可取消版本：`should_cancel` 在条目之间轮询，返回 true 后停止处理剩余条目。
+    ///
+    /// 取消后已处理的条目结果照常返回，`result.cancelled` 标记为 true；
+    /// 未处理条目的进度不会推进到 total，调用方据此提示用户只清理了一部分。
+    pub fn delete_files_with_progress_cancellable<F, C>(
+        &self,
+        paths: &[String],
+        mut on_progress: F,
+        should_cancel: C,
+    ) -> EnhancedDeleteResult
+    where
+        F: FnMut(EnhancedDeleteProgress),
+        C: Fn() -> bool,
     {
         let mut result = EnhancedDeleteResult::new();
         let total_count = paths.len();
@@ -605,133 +576,166 @@ impl EnhancedDeleteEngine {
 
         info!("增强删除引擎：开始删除 {} 个文件", paths.len());
 
-        // 分离回收站路径：回收站文件应通过 Shell API 清空，而非逐文件删除
-        // 直接删除 $Recycle.Bin 下的文件需要 SYSTEM 权限，SHEmptyRecycleBinW 是标准方式
+        // 分离回收站路径：$Recycle.Bin 下的条目由专用逻辑逐项删除 $R/$I 配对，
+        // 不再调用 SHEmptyRecycleBinW（见 delete_recycle_item 注释）。
         let (recycle_paths, normal_paths): (Vec<&String>, Vec<&String>) = paths
             .iter()
             .partition(|p| p.to_lowercase().contains("\\$recycle.bin"));
 
-        // 回收站文件无法逐文件删除，按盘符调用 Shell API，避免一个异常卷拖垮其他卷。
         if !recycle_paths.is_empty() {
-            info!(
-                "检测到 {} 个回收站条目，按盘符调用 Shell API 清空",
+            info!("检测到 {} 个回收站条目，逐项删除", recycle_paths.len());
+            crate::logger::append_runtime_log(&format!(
+                "回收站清理开始: {} 项",
                 recycle_paths.len()
-            );
-
-            // 必须在 Shell API 运行前读取大小，否则成功清空后路径已不存在，只能得到 0 字节。
-            let mut recycle_by_drive: BTreeMap<String, Vec<(String, u64, u64)>> = BTreeMap::new();
-            for path in &recycle_paths {
-                let logical_size = self.get_file_size(Path::new(path));
-                let Some(drive_root) = recycle_drive_root(path) else {
-                    let physical_size = self.calculate_physical_size(logical_size);
-                    result.failed_count += 1;
-                    result.skipped_size += physical_size;
-                    result.file_results.push(FileDeleteResult {
-                        path: (*path).clone(),
-                        success: false,
-                        logical_size,
-                        physical_size,
-                        failure_reason: Some(DeleteFailureReason::Other(
-                            "回收站路径缺少有效盘符".to_string(),
-                        )),
-                        marked_for_reboot: false,
-                    });
-                    // 非法回收站路径也算作已处理，保证进度总数在异常输入下仍能收敛到 100%。
-                    processed_count += 1;
-                    emit_progress(processed_count, &result);
-                    continue;
-                };
-                // 回收站支持多盘，物理大小必须使用条目所在卷的簇大小而不是固定 C 盘值。
-                let physical_size =
-                    align_physical_size(logical_size, self.cluster_size_for_drive(&drive_root));
-                recycle_by_drive.entry(drive_root).or_default().push((
-                    (*path).clone(),
-                    logical_size,
-                    physical_size,
-                ));
-            }
-
-            for (drive_root, entries) in recycle_by_drive {
-                // 先保存数量，因为后续分支会消费 entries 中的完整条目结果。
-                let processed_in_drive = entries.len();
-                match windows_api::empty_recycle_bin(Some(&drive_root)) {
-                    Ok(_) => {
-                        info!("Shell API 清空回收站成功: {}", drive_root);
-                        for (path, logical_size, physical_size) in entries {
-                            result.success_count += 1;
-                            result.freed_logical_size += logical_size;
-                            result.freed_physical_size += physical_size;
-                            result.file_results.push(FileDeleteResult {
-                                path,
-                                success: true,
-                                logical_size,
-                                physical_size,
-                                failure_reason: None,
-                                marked_for_reboot: false,
-                            });
-                        }
-                    }
-                    Err(error) => {
-                        warn!("Shell API 清空回收站失败 ({}): {}", drive_root, error);
-                        for (path, logical_size, physical_size) in entries {
-                            result.failed_count += 1;
-                            result.skipped_size += physical_size;
-                            result.file_results.push(FileDeleteResult {
-                                path,
-                                success: false,
-                                logical_size,
-                                physical_size,
-                                failure_reason: Some(DeleteFailureReason::Other(format!(
-                                    "清空回收站失败 ({}): {}",
-                                    drive_root, error
-                                ))),
-                                marked_for_reboot: false,
-                            });
-                        }
-                    }
+            ));
+            let recycle_total = recycle_paths.len();
+            let mut handled = 0usize;
+            for path in recycle_paths {
+                if should_cancel() {
+                    result.cancelled = true;
+                    break;
                 }
-                // Shell API 按卷执行，完成一个卷后统一推进进度，避免对每个回收站元数据重复发事件。
-                processed_count += processed_in_drive;
+                let file_result = self.delete_recycle_item(path);
+                record_delete_result(&mut result, file_result);
+                processed_count += 1;
+                handled += 1;
+                emit_progress(processed_count, &result);
+            }
+            crate::logger::append_runtime_log(&format!(
+                "回收站清理结束: 已处理 {}/{} 项，成功 {}，失败 {}，取消={}",
+                handled,
+                recycle_total,
+                result.success_count,
+                result.failed_count,
+                result.cancelled
+            ));
+        }
+
+        if !result.cancelled {
+            // 正常文件逐文件删除
+            for path in normal_paths {
+                if should_cancel() {
+                    result.cancelled = true;
+                    break;
+                }
+                let file_result = self.delete_single_file(path);
+                record_delete_result(&mut result, file_result);
+                processed_count += 1;
                 emit_progress(processed_count, &result);
             }
         }
 
-        // 正常文件逐文件删除
-        for path in normal_paths {
-            let file_result = self.delete_single_file(path);
-
-            match &file_result.failure_reason {
-                None => {
-                    result.success_count += 1;
-                    result.freed_logical_size += file_result.logical_size;
-                    result.freed_physical_size += file_result.physical_size;
-                }
-                Some(DeleteFailureReason::MarkedForReboot) => {
-                    result.reboot_pending_count += 1;
-                    result.needs_reboot = true;
-                }
-                Some(_) => {
-                    result.failed_count += 1;
-                    result.skipped_size += file_result.physical_size;
-                }
-            }
-
-            result.file_results.push(file_result);
-            processed_count += 1;
-            emit_progress(processed_count, &result);
+        // 取消时补发一次当前进度，避免前端停留在上一次（可能是 0%）的界面状态。
+        drop(emit_progress);
+        if result.cancelled {
+            on_progress(EnhancedDeleteProgress {
+                phase: "cleaning".to_string(),
+                processed_count,
+                total_count,
+                success_count: result.success_count,
+                failed_count: result.failed_count,
+                reboot_pending_count: result.reboot_pending_count,
+                freed_physical_size: result.freed_physical_size,
+                elapsed_ms: started_at.elapsed().as_millis() as u64,
+            });
         }
 
         result.generate_summary();
 
         info!(
-            "增强删除完成: 成功 {}, 失败 {}, 待重启 {}, 释放 {} 字节",
+            "增强删除完成: 成功 {}, 失败 {}, 待重启 {}, 取消 {}, 释放 {} 字节",
             result.success_count,
             result.failed_count,
             result.reboot_pending_count,
+            result.cancelled,
             result.freed_physical_size
         );
 
         result
+    }
+
+    /// 删除单个回收站条目（`$R` 数据 + 配对 `$I` 元数据）。
+    ///
+    /// 不再调用 SHEmptyRecycleBinW：它会按整盘清空（无视用户勾选了哪些条目），
+    /// 且在大回收站下逐项驱动 Explorer 删除，动辄数十分钟、句柄暴涨，也无法汇报粒度进度。
+    /// 逐项删除让「只删选中的」「显示进度」「随时取消」成为可能。
+    /// 路径必须通过当前用户 SID 目录的白名单校验，避免被传入任意路径。
+    fn delete_recycle_item(&self, path: &str) -> FileDeleteResult {
+        let logical_size = self.get_file_size(Path::new(path));
+        let Some(resolved) = crate::scanner::recycle_bin::resolve_current_user_item(path) else {
+            let physical_size = self.calculate_physical_size(logical_size);
+            return FileDeleteResult {
+                path: path.to_string(),
+                success: false,
+                logical_size,
+                physical_size,
+                failure_reason: Some(DeleteFailureReason::OutOfScope),
+                marked_for_reboot: false,
+            };
+        };
+        // 回收站支持多盘，物理大小必须使用条目所在卷的簇大小而不是固定 C 盘值。
+        let physical_size = align_physical_size(
+            logical_size,
+            self.cluster_size_for_drive(&resolved.drive_root),
+        );
+        let data_exists = resolved.data_path.exists();
+        let metadata_exists = resolved.metadata_path.exists();
+        if !data_exists && !metadata_exists {
+            return FileDeleteResult {
+                path: path.to_string(),
+                success: false,
+                logical_size,
+                physical_size,
+                failure_reason: Some(DeleteFailureReason::NotFound),
+                marked_for_reboot: false,
+            };
+        }
+
+        if data_exists {
+            if let Err(error) = self.try_delete(&resolved.data_path) {
+                // 回收站条目不安排重启删除：Explorer 仍在使用时提示失败即可，
+                // 把重启删除留给系统临时文件，避免重启后路径突然消失。
+                let is_locked = matches!(error.raw_os_error, Some(32 | 33));
+                let failure_reason = if is_locked {
+                    DeleteFailureReason::FileLocked
+                } else if error.raw_os_error == Some(5) || error.message.contains("权限") {
+                    DeleteFailureReason::Other(format!("权限不足：{}", error.message))
+                } else {
+                    DeleteFailureReason::Other(error.message)
+                };
+                return FileDeleteResult {
+                    path: path.to_string(),
+                    success: false,
+                    logical_size,
+                    physical_size,
+                    failure_reason: Some(failure_reason),
+                    marked_for_reboot: false,
+                };
+            }
+        }
+
+        // 先删 $R 再删 $I：顺序反了会让 Explorer 短暂看到孤儿 $R；
+        // 元数据清理失败只记日志，不把已经删掉的数据文件改判为失败。
+        if metadata_exists {
+            if let Err(error) = fs::remove_file(&resolved.metadata_path) {
+                if error.kind() != io::ErrorKind::NotFound {
+                    warn!(
+                        "删除回收站元数据失败 {}: {}",
+                        resolved.metadata_path.display(),
+                        error
+                    );
+                }
+            }
+        }
+
+        FileDeleteResult {
+            path: path.to_string(),
+            success: true,
+            logical_size,
+            physical_size,
+            failure_reason: None,
+            marked_for_reboot: false,
+        }
     }
 
     /// 删除单个文件
@@ -1050,21 +1054,37 @@ fn align_physical_size(logical_size: u64, cluster_size: u32) -> u64 {
     ((logical_size + cluster_size - 1) / cluster_size) * cluster_size
 }
 
+/// 把单条删除结果累加进总结果（普通文件与回收站条目共用同一口径）。
+fn record_delete_result(result: &mut EnhancedDeleteResult, file_result: FileDeleteResult) {
+    let is_success = file_result.failure_reason.is_none();
+    match &file_result.failure_reason {
+        None => {
+            result.success_count += 1;
+            result.freed_logical_size += file_result.logical_size;
+            result.freed_physical_size += file_result.physical_size;
+        }
+        Some(DeleteFailureReason::MarkedForReboot) => {
+            result.reboot_pending_count += 1;
+            result.needs_reboot = true;
+        }
+        Some(_) => {
+            result.failed_count += 1;
+            result.skipped_size += file_result.physical_size;
+        }
+    }
+    // 成功条目超过上限后不再保留逐条明细，避免几十万项回传把 IPC 和清理日志撑爆；
+    // 失败条目始终保留，界面才能展示失败原因。
+    if is_success && result.file_results.len() >= MAX_DETAILED_SUCCESS_RESULTS {
+        return;
+    }
+    result.file_results.push(file_result);
+}
+
 /// 删除尝试错误，保留原始系统错误码用于区分占用和权限问题。
 #[derive(Debug)]
 struct DeleteAttemptError {
     message: String,
     raw_os_error: Option<i32>,
-}
-
-/// 从回收站数据路径提取 Shell API 所需的驱动器根路径。
-fn recycle_drive_root(path: &str) -> Option<String> {
-    let bytes = path.as_bytes();
-    if bytes.len() < 2 || bytes[1] != b':' || !bytes[0].is_ascii_alphabetic() {
-        return None;
-    }
-
-    Some(format!("{}:\\", (bytes[0] as char).to_ascii_uppercase()))
 }
 
 /// 从普通文件路径提取分区根目录，用于按卷读取簇大小。
@@ -1171,12 +1191,35 @@ mod tests {
     }
 
     #[test]
-    fn test_recycle_drive_root() {
-        // Shell API 按盘符清空，非法路径必须被拒绝而不能默认落到 C 盘。
-        assert_eq!(
-            recycle_drive_root(r"d:\$Recycle.Bin\item"),
-            Some("D:\\".to_string())
+    fn recycle_item_deletion_rejects_paths_outside_user_recycle_bin() {
+        // 不是当前用户 $Recycle.Bin 下的 $R 条目必须直接拒绝，绝不能误删普通文件
+        let engine = EnhancedDeleteEngine::new();
+        let path = std::env::temp_dir().join("lightc-recycle-guard-test.txt");
+        fs::write(&path, b"x").expect("写入临时文件失败");
+        let result = engine.delete_recycle_item(path.to_string_lossy().as_ref());
+        assert!(!result.success);
+        assert!(matches!(
+            result.failure_reason,
+            Some(DeleteFailureReason::OutOfScope)
+        ));
+        assert!(path.exists(), "普通文件不能被回收站删除路径删掉");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn cancellable_delete_stops_before_processing_entries() {
+        let engine = EnhancedDeleteEngine::new();
+        let paths = vec![r"C:\lightc-no-such-dir\a.tmp".to_string()];
+        let mut progress_events = 0usize;
+        let result = engine.delete_files_with_progress_cancellable(
+            &paths,
+            |_| progress_events += 1,
+            || true,
         );
-        assert_eq!(recycle_drive_root(r"not-a-windows-path"), None);
+        assert!(result.cancelled);
+        assert_eq!(result.success_count, 0);
+        assert!(result.file_results.is_empty(), "取消后不应处理任何条目");
+        // 初始进度 + 取消后的最终进度
+        assert!(progress_events >= 2);
     }
 }
