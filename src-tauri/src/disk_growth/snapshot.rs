@@ -176,8 +176,11 @@ impl DiskSnapshotManager {
                 Ok(Some(handle)) => {
                     handles.push(handle);
                     if handles.len() == 2 {
-                        let current = handles.pop().unwrap();
-                        let previous = handles.pop().unwrap();
+                        // list_snapshots 按文件名降序返回，handles[0] 是最新（current），
+                        // handles[1] 是上一次（previous）。这里必须按这个顺序返回，
+                        // 否则明细与导出里的 old/new 会整体互换，增减符号全反。
+                        let current = handles.remove(0);
+                        let previous = handles.remove(0);
                         return Ok(Some((previous, current)));
                     }
                 }
@@ -721,6 +724,55 @@ mod tests {
         assert_eq!(total_changed, 3);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].path, "c:/b.bin", "只应保留变化最大的那条");
+    }
+
+    /// 最新两份快照必须按 (previous, current) 返回。
+    /// 回归：旧实现用 pop() 取当前，结果把最新快照当成了 previous，明细与导出的增减符号整体反转。
+    #[test]
+    fn latest_two_handles_returns_previous_then_current() {
+        let base = std::env::temp_dir().join(format!(
+            "lightc-snapshot-order-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let manager = DiskSnapshotManager {
+            snapshot_dir: base.clone(),
+            snapshot_prefix: SNAPSHOT_PREFIX.to_string(),
+        };
+        let write_snapshot = |file_name: &str, date: &str, size: u64| {
+            let snapshot = DiskSnapshot {
+                timestamp: 0,
+                date: date.to_string(),
+                total_size: size,
+                total_files_scanned: 1,
+                root_path: "C:/".to_string(),
+                entries: Vec::new(),
+                file_entries: Vec::new(),
+                version: 2,
+            };
+            let file = fs::File::create(base.join(file_name)).unwrap();
+            serde_json::to_writer(file, &snapshot).unwrap();
+        };
+        write_snapshot(
+            "disk_growth_20260101_000000_000000000.json",
+            "2026-01-01 00:00:00",
+            100,
+        );
+        write_snapshot(
+            "disk_growth_20260102_000000_000000000.json",
+            "2026-01-02 00:00:00",
+            200,
+        );
+
+        let (previous, current) = manager
+            .load_latest_two_snapshot_handles()
+            .unwrap()
+            .expect("应加载到两份快照");
+        assert_eq!(previous.snapshot.date, "2026-01-01 00:00:00");
+        assert_eq!(current.snapshot.date, "2026-01-02 00:00:00");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
 

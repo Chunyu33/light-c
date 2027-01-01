@@ -1632,6 +1632,11 @@ fn is_user_profile_cache(path: &str) -> bool {
     if path.contains("\\appdata\\local\\packages\\") {
         return false;
     }
+    // node_modules 里的 lib\cache、lib\web\cache 是第三方库源码目录，不是可重建缓存。
+    // 例如 npm 自带依赖 make-fetch-happen / undici 的 cache 目录，删除会导致工具链损坏。
+    if path.contains("\\node_modules\\") {
+        return false;
+    }
 
     let profile_markers = [
         "\\appdata\\local\\",
@@ -1960,6 +1965,28 @@ mod tests {
         ));
         assert!(!is_deep_junk_path(
             r"C:\ProgramData\Package Cache\vc_runtime\a.msi"
+        ));
+    }
+
+    /// 回归 #141：node_modules 里的 cache 目录属于库源码，不能当作应用缓存清理。
+    #[test]
+    fn keeps_node_modules_cache_directories_out_of_app_cache() {
+        // npm 全局安装目录与 nvm 管理的 Node 目录都落在 AppData 下。
+        assert!(!is_deep_junk_path(
+            r"C:\Users\Alice\AppData\Roaming\npm\node_modules\make-fetch-happen\lib\cache\policy.js"
+        ));
+        assert!(!is_deep_junk_path(
+            r"C:\Users\Alice\AppData\Roaming\npm\node_modules\make-fetch-happen\lib\cache\entry.js"
+        ));
+        assert!(!is_deep_junk_path(
+            r"C:\Users\Alice\AppData\Roaming\npm\node_modules\undici\lib\web\cache\cache.js"
+        ));
+        assert!(!is_deep_junk_path(
+            r"C:\Users\Alice\AppData\Local\nvm\v22.11.0\node_modules\npm\node_modules\undici\lib\web\cache\util.js"
+        ));
+        // 同目录形态的普通应用缓存仍应命中，避免排除规则扩大化。
+        assert!(is_deep_junk_path(
+            r"C:\Users\Alice\AppData\Local\SomeTool\Cache\data_1"
         ));
     }
 
