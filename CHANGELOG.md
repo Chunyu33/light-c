@@ -4,6 +4,13 @@ English is the default changelog. See [简体中文](CHANGELOG-zh.md).
 
 Older release notes live on the [GitHub Releases page](https://github.com/evanlau/LightC/releases).
 
+## v2.20.4
+
+- Change details and exported reports in Disk Growth Analysis no longer swap increases and decreases.
+- Deep cleanup no longer mistakes developer dependency directories for caches.
+- Context-menu cleanup no longer labels third-party apps such as 7-Zip and Bandizip as system components.
+- Recycle bin cleanup no longer hangs: before cleaning you can see item count, size and the largest items, filter by original path, deletion time or size, see progress, stop at any time, and get a clear "cannot be undone" warning.
+
 ## v2.20.3
 
 - Fixed junk cleanup after a deep scan selecting only part of each category, which left cleanup incomplete.
